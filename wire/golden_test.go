@@ -14,9 +14,8 @@ import (
 	"github.com/getoptimum/hyperliquid-feed/wire"
 )
 
-// testdata/golden is the format's cross-language contract (see NOTICE): the decoder must read it and
-// the test encoder must reproduce it byte for byte. quote-v3.bin predates Venue Update ID, whose
-// bytes it carries as 0, the value the feed sends.
+// The decoder must read testdata/golden and the test encoder reproduce it byte for byte.
+// quote-v3.bin predates Venue Update ID and carries it as 0, as the feed does.
 
 type goldenManifest struct {
 	Vectors []struct {

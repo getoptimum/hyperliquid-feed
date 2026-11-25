@@ -4,6 +4,7 @@
 package book
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -154,6 +155,28 @@ func TestSnapshotWhileReadyAndBehind(t *testing.T) {
 	s := f.send(wire.PortMktdata, wire.Heartbeat{})
 	snap(f, s, 1, 2, wire.SnapshotOrder{OrderID: 10, Quantity: 5})
 	want(t, f.r.take(), "clear 1/7", "rebaseline 1/7 [10:5]")
+}
+
+func TestRebootstrapDropsClearedOrders(t *testing.T) {
+	f := newFeed(t)
+	snap(f, 0, 0, 1, wire.SnapshotOrder{OrderID: 10, Quantity: 5})
+	s := f.send(wire.PortMktdata, wire.Heartbeat{})
+	f.r.take()
+	f.send(wire.PortSnapshot, wire.SnapshotBegin{InstrumentID: 7, AnchorSeq: s, TotalOrders: 1, SnapshotID: 2, LastInstrumentSeq: 3})
+	want(t, f.r.take(), "clear 1/7")
+	if inst := f.b.Instrument(1, 7); inst.Orders != nil {
+		t.Fatalf("cleared book still holds %s", orders(inst))
+	}
+}
+
+func TestInvalidPort(t *testing.T) {
+	f := newFeed(t)
+	fr := f.w[wire.PortMktdata].Frame(wire.Heartbeat{})
+	if err := f.b.Frame(wire.Port(wire.NumPorts), fr); !errors.Is(err, ErrPort) {
+		t.Fatalf("Frame = %v, want ErrPort", err)
+	}
+	h, body, _ := wire.ParseFrame(fr)
+	f.b.Apply(wire.Port(wire.NumPorts), h, body)
 }
 
 func TestInstrumentResetIgnoresStaleSnapshot(t *testing.T) {

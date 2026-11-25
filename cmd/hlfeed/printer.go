@@ -26,6 +26,7 @@ type printer struct {
 	defs      map[instKey]wire.InstrumentDefinition
 	books     *book.Books
 	changed   map[instKey]bool
+	unnamed   map[instKey]bool // ready before its definition arrived, so "ready" is still owed
 	malformed int
 	waiting   bool // logged that messages are skipped until definitions arrive
 }
@@ -37,7 +38,7 @@ func newPrinter(o *options, w io.Writer, log *slog.Logger) *printer {
 	}
 	if o.mode == "book" {
 		p.books = book.New(bookListener{p})
-		p.changed = map[instKey]bool{}
+		p.changed, p.unnamed = map[instKey]bool{}, map[instKey]bool{}
 	}
 	return p
 }
@@ -271,14 +272,26 @@ func (l bookListener) status(ch uint8, inst *book.Instrument, s string) {
 	}
 }
 
-func (bookListener) Definition(uint8, *book.Instrument) {}
-
-func (l bookListener) Rebaseline(ch uint8, inst *book.Instrument) {
-	l.status(ch, inst, "ready")
-	l.p.changed[instKey{ch, inst.ID}] = true
+func (l bookListener) Definition(ch uint8, inst *book.Instrument) {
+	if k := (instKey{ch, inst.ID}); l.p.unnamed[k] {
+		delete(l.p.unnamed, k)
+		l.status(ch, inst, "ready")
+	}
 }
 
-func (l bookListener) Clear(ch uint8, inst *book.Instrument) { l.status(ch, inst, "resync") }
+func (l bookListener) Rebaseline(ch uint8, inst *book.Instrument) {
+	k := instKey{ch, inst.ID}
+	if inst.Def == nil {
+		l.p.unnamed[k] = true
+	}
+	l.status(ch, inst, "ready")
+	l.p.changed[k] = true
+}
+
+func (l bookListener) Clear(ch uint8, inst *book.Instrument) {
+	delete(l.p.unnamed, instKey{ch, inst.ID})
+	l.status(ch, inst, "resync")
+}
 
 func (l bookListener) Change(ch uint8, inst *book.Instrument, _ book.Change) {
 	l.p.changed[instKey{ch, inst.ID}] = true

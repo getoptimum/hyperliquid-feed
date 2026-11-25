@@ -6,7 +6,11 @@
 // retire instruments. docs/wire-format.md describes the rules.
 package book
 
-import "github.com/getoptimum/hyperliquid-feed/wire"
+import (
+	"errors"
+
+	"github.com/getoptimum/hyperliquid-feed/wire"
+)
 
 // Status is an instrument's recovery state.
 type Status uint8
@@ -126,8 +130,14 @@ func (b *Books) Instrument(ch uint8, id uint32) *Instrument {
 	return nil
 }
 
+// ErrPort reports a port outside the channel's three.
+var ErrPort = errors.New("book: invalid port")
+
 // Frame applies one frame received on port. Malformed frames are returned as errors and ignored.
 func (b *Books) Frame(port wire.Port, frame []byte) error {
+	if !port.Valid() {
+		return ErrPort
+	}
 	h, body, err := wire.ParseFrame(frame)
 	if err != nil {
 		return err
@@ -136,8 +146,12 @@ func (b *Books) Frame(port wire.Port, frame []byte) error {
 	return nil
 }
 
-// Apply applies a frame whose header the caller has already parsed with [wire.ParseFrame].
+// Apply applies a frame whose header the caller has already parsed with [wire.ParseFrame]. It
+// ignores an invalid port.
 func (b *Books) Apply(port wire.Port, h wire.FrameHeader, body []byte) {
+	if !port.Valid() {
+		return
+	}
 	c := b.channels[h.ChannelID]
 	if c == nil {
 		c = &channel{id: h.ChannelID, insts: map[uint32]*Instrument{}}
@@ -344,7 +358,7 @@ func (b *Books) snapshot(c *channel, typ uint8, msg []byte) {
 			// Behind without a visible gap: re-bootstrap, buffering deltas until the snapshot ends.
 			b.l.Clear(c.id, inst)
 		}
-		inst.Status = BuildingSnapshot
+		inst.Orders, inst.Status = nil, BuildingSnapshot
 		inst.snap = &openSnap{
 			id: m.SnapshotID, total: m.TotalOrders, lastInst: m.LastInstrumentSeq, anchor: m.AnchorSeq,
 			ts: m.Timestamp, orders: make(map[uint64]Order, min(m.TotalOrders, 1<<12)),

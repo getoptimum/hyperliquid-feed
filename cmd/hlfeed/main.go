@@ -23,10 +23,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
-	if err != nil && !errors.Is(err, context.Canceled) {
+	if failed(err) {
 		fmt.Fprintln(os.Stderr, "hlfeed:", err)
 		os.Exit(1)
 	}
+}
+
+// failed reports whether err should end hlfeed with status 1: not for Ctrl-C or -h.
+func failed(err error) bool {
+	return err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, flag.ErrHelp)
 }
 
 type options struct {
@@ -95,7 +100,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		},
 	})
 	log.Info("stopped", "messages", st.Messages.Load(), "frames", st.Frames.Load(),
-		"malformed_messages", st.Malformed.Load(), "malformed_frames", p.malformed,
+		"malformed_messages", st.Malformed.Load(), "malformed_frames", p.malformed, "notices", st.Notices.Load(),
 		"reconnects", st.Reconnects.Load())
 	return err
 }

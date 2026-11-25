@@ -31,7 +31,9 @@ type server struct {
 	status  int    // non-zero fails the handshake with this status
 	hangUp  bool   // close the connection after the payloads
 	payload [][]byte
+	text    map[int]bool // payload indexes sent as uncompressed text, like a lag notice
 	conns   atomic.Int32
+	offer   atomic.Pointer[string] // the client's last Sec-WebSocket-Extensions
 }
 
 func (s *server) start(tb testing.TB) string {
@@ -40,6 +42,7 @@ func (s *server) start(tb testing.TB) string {
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.conns.Add(1)
 		ext := r.Header.Get("Sec-WebSocket-Extensions")
+		s.offer.Store(&ext)
 		if s.status != 0 || (s.deflate && !strings.Contains(ext, "permessage-deflate")) {
 			http.Error(w, "refused", max(s.status, http.StatusBadRequest))
 			return
@@ -60,9 +63,11 @@ func (s *server) start(tb testing.TB) string {
 			return
 		}
 		defer func() { _ = nc.Close() }()
-		for _, p := range s.payload {
+		for i, p := range s.payload {
 			first := byte(0x80 | 0x2) // FIN, binary
-			if s.deflate {
+			if s.text[i] {
+				first = 0x80 | 0x1
+			} else if s.deflate {
 				first |= 0x40 // RSV1: compressed
 				p = compress(tb, p)
 			}
@@ -154,6 +159,24 @@ func TestSubscribe(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The relays deflate each message with a full window and no context, and refuse other offers.
+func TestDialOffersNoContextTakeover(t *testing.T) {
+	msgs, frames := feed()
+	s := &server{deflate: true, echo: "bearer." + testKey, payload: msgs}
+	if _, err := collect(t, s.start(t), len(frames), nil); !errors.Is(err, errStop) {
+		t.Fatal(err)
+	}
+	offer := *s.offer.Load()
+	for _, p := range []string{"permessage-deflate", "client_no_context_takeover", "server_no_context_takeover"} {
+		if !strings.Contains(offer, p) {
+			t.Errorf("offer %q lacks %s", offer, p)
+		}
+	}
+	if strings.Contains(offer, "server_max_window_bits") {
+		t.Errorf("offer %q limits the server window, which the relays cannot honor", offer)
 	}
 }
 

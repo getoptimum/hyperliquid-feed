@@ -109,7 +109,8 @@ func notToken(r rune) bool {
 type Stats struct {
 	Messages   atomic.Uint64
 	Frames     atomic.Uint64
-	Malformed  atomic.Uint64 // messages that were not a valid container, delivered nothing
+	Malformed  atomic.Uint64 // binary messages that were not a valid container, delivered nothing
+	Notices    atomic.Uint64 // text messages: the server's notice that it skipped this client ahead
 	Reconnects atomic.Uint64
 }
 
@@ -117,8 +118,9 @@ type Stats struct {
 type Options struct {
 	URL string
 	Key string
-	// OnFrame receives each frame in order. frame is valid only during the call. A non-nil error
-	// ends Subscribe with that error.
+	// OnFrame receives each frame in Sequence Number order per channel and port. A frame held past
+	// ReorderWait for a missing one goes out after the gap, and the missing one, if it comes, after
+	// that. frame is valid only during the call. A non-nil error ends Subscribe with that error.
 	OnFrame func(port wire.Port, frame []byte) error
 	Stats   *Stats       // optional
 	Logger  *slog.Logger // optional; connection events at Info, failures at Warn
@@ -126,6 +128,9 @@ type Options struct {
 	IdleTimeout time.Duration // reconnect after this long without a message; default 5s
 	MinBackoff  time.Duration // default 250ms
 	MaxBackoff  time.Duration // default 10s
+	// ReorderWait is how long a frame that overtook an earlier one waits for it; default 2ms,
+	// negative disables reordering. The wait ends at the first message after it.
+	ReorderWait time.Duration
 }
 
 // stableAfter is how long a session must last to reset the backoff.
@@ -147,6 +152,9 @@ func Subscribe(ctx context.Context, opts Options) error {
 	opts.IdleTimeout = orDefault(opts.IdleTimeout, 5*time.Second)
 	opts.MinBackoff = orDefault(opts.MinBackoff, 250*time.Millisecond)
 	opts.MaxBackoff = orDefault(opts.MaxBackoff, 10*time.Second)
+	if opts.ReorderWait == 0 {
+		opts.ReorderWait = 2 * time.Millisecond
+	}
 
 	backoff := opts.MinBackoff
 	for {
@@ -197,11 +205,15 @@ func session(ctx context.Context, o *Options) error {
 	}
 	defer func() { _ = c.CloseNow() }()
 	o.Logger.Info("connected", "url", o.URL)
+	r := newReorderer(o.ReorderWait, o.OnFrame)
 	for {
 		rctx, cancel := context.WithTimeout(ctx, o.IdleTimeout)
 		typ, msg, err := c.Read(rctx)
 		cancel()
 		if err != nil {
+			if ferr := r.flush(); ferr != nil {
+				return frameError{ferr}
+			}
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				return fmt.Errorf("no message for %s", o.IdleTimeout)
 			}
@@ -209,13 +221,17 @@ func session(ctx context.Context, o *Options) error {
 		}
 		o.Stats.Messages.Add(1)
 		if typ != websocket.MessageBinary {
-			o.Stats.Malformed.Add(1)
+			// Messages were skipped, so held gaps will not fill.
+			o.Stats.Notices.Add(1)
+			if ferr := r.flush(); ferr != nil {
+				return frameError{ferr}
+			}
 			continue
 		}
 		var ferr error
 		err = wire.SplitContainer(msg, func(port wire.Port, frame []byte) error {
 			o.Stats.Frames.Add(1)
-			ferr = o.OnFrame(port, frame)
+			ferr = r.push(port, frame)
 			return ferr
 		})
 		if ferr != nil {

@@ -5,6 +5,7 @@ package wire_test
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/getoptimum/hyperliquid-feed/wire"
@@ -24,6 +25,7 @@ func TestScale(t *testing.T) {
 		{12, 2, "1200"},
 		{0, 2, "0"},
 		{math.MinInt64, -2, "-92233720368547758.08"},
+		{5, -128, "0." + strings.Repeat("0", 127) + "5"},
 	} {
 		if got := wire.Scale(c.v, c.exp); got != c.want {
 			t.Errorf("Scale(%d, %d) = %q, want %q", c.v, c.exp, got, c.want)

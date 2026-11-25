@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"flag"
 	"io"
 	"log/slog"
 	"strings"
@@ -141,6 +144,30 @@ func TestBookMode(t *testing.T) {
 	h.w[wire.PortMktdata].Frame(wire.Heartbeat{})
 	h.send(wire.PortMktdata, wire.BatchBoundary{BatchID: 101})
 	h.want(`{"type":"status","channel":1,"symbol":"BTC","instrument_id":0,"status":"resync"}`)
+}
+
+func TestBookModeReadyBeforeDefinition(t *testing.T) {
+	h := newHarness(t, "-mode", "book")
+	anchor := h.w[wire.PortMktdata].NextSeq()
+	h.send(wire.PortMktdata, wire.Heartbeat{})
+	h.send(wire.PortSnapshot,
+		wire.SnapshotBegin{InstrumentID: 0, AnchorSeq: anchor, SnapshotID: 1},
+		wire.SnapshotEnd{InstrumentID: 0, AnchorSeq: anchor, SnapshotID: 1})
+	h.want()
+	h.send(wire.PortRefdata, btc(0, "BTC"))
+	h.want(`{"type":"status","channel":1,"symbol":"BTC","instrument_id":0,"status":"ready"}`)
+	h.send(wire.PortRefdata, btc(0, "BTC")) // definitions repeat
+	h.want()
+}
+
+func TestHelpIsNotAFailure(t *testing.T) {
+	err := run(context.Background(), []string{"-h"}, io.Discard, io.Discard)
+	if !errors.Is(err, flag.ErrHelp) || failed(err) {
+		t.Fatalf("run(-h) = %v, failed %v", err, failed(err))
+	}
+	if !failed(errors.New("x")) || failed(context.Canceled) || failed(nil) {
+		t.Fatal("failed misclassifies")
+	}
 }
 
 func TestParseFlags(t *testing.T) {

@@ -23,7 +23,7 @@ func Scale[T int64 | uint64](v T, exp int8) string {
 			digits += strings.Repeat("0", int(exp))
 		}
 	} else {
-		n := int(-exp)
+		n := -int(exp) // -exp overflows int8 at -128
 		if len(digits) <= n {
 			digits = strings.Repeat("0", n-len(digits)+1) + digits
 		}

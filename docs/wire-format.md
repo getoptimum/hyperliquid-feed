@@ -25,7 +25,9 @@ Connect with a websocket to `wss://turbo-<metro>.getoptimum.io/hl-mbo` or `/hl-t
 - **Compression:** offer permessage-deflate (RFC 7692) with `client_no_context_takeover` and
   `server_no_context_takeover`. Each message is compressed on its own. A server that requires compression
   answers a client that does not offer it with HTTP 400.
-- **Messages:** every message is binary. Its size is at most about 60 KB, so allow at least 1 MiB.
+- **Messages:** every data message is binary. Its size is at most about 60 KB, so allow at least 1 MiB. A text
+  message is a JSON notice (`{"type":"lag",…}`) that the server skipped a client that fell behind; the frames
+  it skipped are lost.
 
 Each websocket message is a container of one or more frames:
 
@@ -335,11 +337,14 @@ by (Channel ID, Instrument ID).
 ## 6. Sequence numbers and sessions
 
 - **Sequence Number** counts frames per (channel, port), with no holes. A frame at or below the last one seen
-  is a duplicate: drop it. A frame more than one above the last one seen means frames were lost.
+  is a duplicate: drop it. A frame more than one above the last one seen means frames were lost, or that it
+  overtook the next one: the server forwards the first copy of each message to arrive over several paths. Hold
+  such a frame for a few milliseconds (the Go client waits 2 ms) before treating the frames between as lost.
 - **Reset Count** identifies a publisher session. When it changes on a channel, discard everything held for
   that channel (books, sequence numbers, open snapshots) and start over. Sequence Numbers restart at 0.
 - **Per-Instrument Seq** counts the book events (OrderAdd, OrderCancel, OrderExecute) of one instrument,
-  across frames, with no holes. Snapshots and InstrumentResets do not reset it.
+  across frames, with no holes. Snapshots and InstrumentResets do not reset it. It never wraps: the publisher
+  starts a new Reset Count first.
 - **Order IDs** are unique per instrument within a Reset Count, except that a size change re-adds the same
   Order ID (section 4).
 
