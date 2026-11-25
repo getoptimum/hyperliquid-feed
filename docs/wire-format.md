@@ -18,7 +18,7 @@ All integers are little-endian. Every message has a fixed layout. Signed fields 
 ## 1. Websocket messages and the container
 
 Connect with a websocket to `wss://turbo-<metro>.getoptimum.io/hl-mbo` or `/hl-tob`, where `<metro>` is `nrt`,
-`iad` or `cmh`:
+`iad`, `cmh` or `lhr`:
 
 - **Authentication:** offer the subprotocol `bearer.<key>` (`Sec-WebSocket-Protocol`). The server echoes it on
   success. A missing or unknown key fails the handshake with HTTP 401 or 403.

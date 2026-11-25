@@ -47,7 +47,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	o := &options{}
 	var symbols string
 	fs.StringVar(&o.feed, "feed", "mbo", "feed: mbo (market by order) or tob (top of book)")
-	fs.StringVar(&o.metro, "metro", "", "endpoint metro: nrt, iad or cmh (required)")
+	fs.StringVar(&o.metro, "metro", "", "endpoint metro: nrt, iad, cmh or lhr (required)")
 	fs.StringVar(&o.keyFile, "key-file", "", "file holding the feed key (required)")
 	fs.StringVar(&o.mode, "mode", "events", "events (every message) or book (rebuilt books, mbo only)")
 	fs.IntVar(&o.depth, "depth", 10, "price levels per side in book mode")

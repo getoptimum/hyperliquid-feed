@@ -260,6 +260,9 @@ func TestEndpoint(t *testing.T) {
 	if u, err := Endpoint("cmh", "mbo"); err != nil || u != "wss://turbo-cmh.getoptimum.io/hl-mbo" {
 		t.Fatalf("%q %v", u, err)
 	}
+	if u, err := Endpoint("lhr", "mbo"); err != nil || u != "wss://turbo-lhr.getoptimum.io/hl-mbo" {
+		t.Fatalf("%q %v", u, err)
+	}
 	if u, err := Endpoint("nrt", "tob"); err != nil || u != "wss://turbo-nrt.getoptimum.io/hl-tob" {
 		t.Fatalf("%q %v", u, err)
 	}

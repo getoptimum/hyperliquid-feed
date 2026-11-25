@@ -31,6 +31,7 @@ The tools here take the key by file path only, so it never appears in your shell
 | Tokyo (`nrt`) | `wss://turbo-nrt.getoptimum.io/hl-mbo` | `wss://turbo-nrt.getoptimum.io/hl-tob` |
 | Washington, D.C. (`iad`) | `wss://turbo-iad.getoptimum.io/hl-mbo` | `wss://turbo-iad.getoptimum.io/hl-tob` |
 | Columbus, Ohio (`cmh`) | `wss://turbo-cmh.getoptimum.io/hl-mbo` | `wss://turbo-cmh.getoptimum.io/hl-tob` |
+| London (`lhr`) | `wss://turbo-lhr.getoptimum.io/hl-mbo` | `wss://turbo-lhr.getoptimum.io/hl-tob` |
 
 Use the metro closest to you. The key is sent as the websocket subprotocol `bearer.<key>`.
 
