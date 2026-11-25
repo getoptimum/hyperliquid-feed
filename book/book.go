@@ -102,6 +102,8 @@ type channel struct {
 	insts    map[uint32]*Instrument
 	openInst *Instrument
 	floor    uint64 // snapshots anchored below this may predate frames never received
+	// sessionTs is the Send Timestamp of the first frame seen from the current Reset Count.
+	sessionTs uint64
 }
 
 // Books holds every channel's instruments.
@@ -153,11 +155,15 @@ func (b *Books) Apply(port wire.Port, h wire.FrameHeader, body []byte) {
 		return
 	}
 	c := b.channels[h.ChannelID]
-	if c == nil {
-		c = &channel{id: h.ChannelID, insts: map[uint32]*Instrument{}}
+	switch {
+	case c == nil:
+		c = &channel{id: h.ChannelID, insts: map[uint32]*Instrument{}, sessionTs: h.SendTsNs}
 		b.channels[h.ChannelID] = c
-	} else if h.ResetCount != c.reset {
+	case wire.Straggler(h, c.reset, c.sessionTs):
+		return
+	case h.ResetCount != c.reset:
 		b.channelReset(c)
+		c.sessionTs = h.SendTsNs
 	}
 	c.reset = h.ResetCount
 	if port == wire.PortMktdata && !c.seqSeen[port] && h.Seq > 0 {

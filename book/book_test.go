@@ -183,6 +183,23 @@ func TestChannelResetKeepsDefinitions(t *testing.T) {
 	}
 }
 
+func TestStragglerOfReplacedSessionIgnored(t *testing.T) {
+	f := newFeed(t)
+	frame := func(reset uint8, ts uint64) []byte {
+		b := wiretest.NewFrameWriter(1, wire.PortRefdata).Frame(wire.InstrumentDefinition{InstrumentID: 7})
+		h, _, _ := wire.ParseFrame(b)
+		h.ResetCount, h.SendTsNs = reset, ts
+		wiretest.PutFrameHeader(wire.MagicMBO, b, h)
+		return b
+	}
+	for _, fr := range [][]byte{frame(5, 100), frame(6, 200), frame(5, 150), frame(6, 201)} {
+		if err := f.b.Frame(wire.PortRefdata, fr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want(t, f.r.take(), "def 1/7", "reset 1", "def 1/7") // the last frame repeats Seq 0: a duplicate
+}
+
 func TestInvalidPort(t *testing.T) {
 	f := newFeed(t)
 	fr := f.w[wire.PortMktdata].Frame(wire.Heartbeat{})

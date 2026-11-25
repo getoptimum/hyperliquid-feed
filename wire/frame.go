@@ -14,6 +14,13 @@ type FrameHeader struct {
 	FrameLen   uint16
 }
 
+// Straggler reports whether h, of a Reset Count other than the current session's, was sent before
+// sessionTs, the Send Timestamp of the first frame seen from that session: a late frame of an
+// earlier session rather than the start of a new one.
+func Straggler(h FrameHeader, reset uint8, sessionTs uint64) bool {
+	return h.ResetCount != reset && h.SendTsNs < sessionTs
+}
+
 // ParseFrame validates an MBO frame and returns its header and the message body that follows it.
 func ParseFrame(b []byte) (FrameHeader, []byte, error) { return ParseFrameAs(MagicMBO, b) }
 

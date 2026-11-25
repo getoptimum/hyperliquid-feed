@@ -19,10 +19,15 @@ type clock struct{ t time.Time }
 
 func (c *clock) now() time.Time { return c.t }
 
-// at returns an empty frame of channel 1 with Reset Count reset and Sequence Number seq.
-func at(reset uint8, seq uint64) []byte {
+// at returns an empty frame of channel 1 with Reset Count reset and Sequence Number seq, sent in
+// session order.
+func at(reset uint8, seq uint64) []byte { return atTs(reset, seq, uint64(reset)*1e6+seq) }
+
+func atTs(reset uint8, seq, ts uint64) []byte {
 	f := make([]byte, wire.FrameHeaderLen)
-	wiretest.PutFrameHeader(wire.MagicMBO, f, wire.FrameHeader{ChannelID: 1, Seq: seq, ResetCount: reset, FrameLen: wire.FrameHeaderLen})
+	wiretest.PutFrameHeader(wire.MagicMBO, f, wire.FrameHeader{
+		ChannelID: 1, Seq: seq, SendTsNs: ts, ResetCount: reset, FrameLen: wire.FrameHeaderLen,
+	})
 	return f
 }
 
@@ -121,9 +126,15 @@ func TestReorder(t *testing.T) {
 			1,
 		},
 		{
-			"replaced session returning later is new",
-			[]step{{push: []pushed{{wire.PortMktdata, at(0, 5)}, {wire.PortMktdata, at(1, 0)}}}, {advance: 2 * time.Second, push: mkt(0)}},
-			[]string{"0/0:5", "0/1:0", "0/0:0"},
+			"straggler right after connecting dropped",
+			[]step{{push: []pushed{{wire.PortMktdata, at(6, 0)}, {wire.PortMktdata, at(5, 900)}, {wire.PortMktdata, at(6, 1)}}}},
+			[]string{"0/6:0", "0/6:1"},
+			1,
+		},
+		{
+			"lower Reset Count sent later is a new session",
+			[]step{{push: []pushed{{wire.PortMktdata, at(5, 3)}, {wire.PortMktdata, atTs(1, 0, 9e6)}}}},
+			[]string{"0/5:3", "0/1:0"},
 			0,
 		},
 		{
