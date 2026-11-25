@@ -206,6 +206,7 @@ type read struct {
 	typ websocket.MessageType
 	msg []byte
 	err error
+	at  time.Time
 }
 
 // session returns when it connected (zero if it did not) and why it ended.
@@ -228,7 +229,7 @@ func session(ctx context.Context, o *Options) (time.Time, error) {
 		for {
 			typ, msg, err := c.Read(sctx)
 			select {
-			case reads <- read{typ, msg, err}:
+			case reads <- read{typ, msg, err, time.Now()}:
 			case <-sctx.Done():
 				return
 			}
@@ -252,11 +253,21 @@ func session(ctx context.Context, o *Options) (time.Time, error) {
 		}
 		var rd read
 		select {
-		case <-gapC:
-			if err := r.expire(); err != nil {
+		case <-ctx.Done():
+			if err := r.flush(); err != nil {
 				return connected, frameError{err}
 			}
-			continue
+			return connected, ctx.Err()
+		case <-gapC:
+			// A message already read may fill the gap.
+			select {
+			case rd = <-reads:
+			default:
+				if err := r.expire(); err != nil {
+					return connected, frameError{err}
+				}
+				continue
+			}
 		case <-idle.C:
 			// A message that came while OnFrame ran is not silence.
 			select {
@@ -292,7 +303,7 @@ func handle(o *Options, r *reorderer, rd read) error {
 	var ferr error
 	err := wire.SplitContainer(rd.msg, func(port wire.Port, frame []byte) error {
 		o.Stats.Frames.Add(1)
-		ferr = r.push(port, frame)
+		ferr = r.push(port, frame, rd.at)
 		return ferr
 	})
 	if ferr != nil {

@@ -59,9 +59,9 @@ func newReorderer(wait time.Duration, emit func(wire.Port, []byte) error, late *
 	}
 }
 
-// push hands frame on in order, holding it while an earlier frame is missing, and drops duplicates
-// and frames whose gap was given up. Frames without a valid header go out at once.
-func (r *reorderer) push(port wire.Port, frame []byte) error {
+// push never gives a gap up: expire does, between messages, so a slow OnFrame cannot expire a gap
+// that a frame already read would fill. at is when frame's message was read.
+func (r *reorderer) push(port wire.Port, frame []byte, at time.Time) error {
 	h, ok := header(frame)
 	if !ok || r.wait <= 0 {
 		return r.emit(port, frame)
@@ -73,7 +73,7 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 	case e.reset == h.ResetCount:
 	case wire.Straggler(h, e.reset, e.sendTs):
 		r.late.Add(1)
-		return r.expire()
+		return nil
 	default:
 		// A new session spans every port, so the old one's held frames all go first.
 		if err := r.releaseChannel(h.ChannelID); err != nil {
@@ -106,18 +106,17 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 			r.late.Add(1)
 			break
 		}
-		now := r.now()
-		if len(l.held) == 0 {
-			l.oldest = now
+		if len(l.held) == 0 || at.Before(l.oldest) {
+			l.oldest = at
 		}
-		l.held[h.Seq] = heldFrame{slices.Clone(frame), now} // a frame aliases its whole message
+		l.held[h.Seq] = heldFrame{slices.Clone(frame), at} // a frame aliases its whole message
 		if len(l.held) > maxHeld {
 			if err := r.giveUp(l, slices.Min(slices.Collect(maps.Keys(l.held)))); err != nil {
 				return err
 			}
 		}
 	}
-	return r.expire()
+	return nil
 }
 
 func (r *reorderer) line(k lineKey, seq uint64) (*line, error) {

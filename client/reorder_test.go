@@ -62,13 +62,14 @@ func newTestReorderer(wait time.Duration) (*reorderer, *clock, *[]string, *atomi
 func pushAll(t *testing.T, r *reorderer, ps []pushed) {
 	t.Helper()
 	for _, p := range ps {
-		if err := r.push(p.port, p.frame); err != nil {
+		if err := r.push(p.port, p.frame, r.now()); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
-// step advances the clock, then pushes frames, then flushes if asked.
+// step advances the clock and expires gaps, as the session does between messages, then pushes
+// frames, then flushes if asked.
 type step struct {
 	advance time.Duration
 	push    []pushed
@@ -142,8 +143,8 @@ func TestReorder(t *testing.T) {
 		{
 			"a frame waits at most the wait from its arrival",
 			[]step{{push: mkt(4, 7, 10)}, {advance: 900 * time.Microsecond, push: mkt(5, 6)}, {advance: 200 * time.Microsecond, push: mkt(8)}, {push: mkt(9)}},
-			[]string{"0/0:4", "0/0:5", "0/0:6", "0/0:7", "0/0:8", "0/0:10"},
-			1,
+			[]string{"0/0:4", "0/0:5", "0/0:6", "0/0:7", "0/0:10"},
+			2,
 		},
 		{
 			"flush restarts the lines",
@@ -160,7 +161,7 @@ func TestReorder(t *testing.T) {
 		{
 			"the oldest held frame sets the wait",
 			[]step{{push: mkt(9, 13)}, {advance: 900 * time.Microsecond, push: mkt(11)}, {advance: 200 * time.Microsecond, push: []pushed{{wire.PortRefdata, at(0, 0)}}}},
-			[]string{"0/0:9", "1/0:0", "0/0:11", "0/0:13"},
+			[]string{"0/0:9", "0/0:11", "0/0:13", "1/0:0"},
 			0,
 		},
 		{
@@ -179,7 +180,12 @@ func TestReorder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, c, got, late := newTestReorderer(time.Millisecond)
 			for _, st := range tc.steps {
-				c.t = c.t.Add(st.advance)
+				if st.advance > 0 {
+					c.t = c.t.Add(st.advance)
+					if err := r.expire(); err != nil {
+						t.Fatal(err)
+					}
+				}
 				pushAll(t, r, st.push)
 				if st.flush {
 					if err := r.flush(); err != nil {
@@ -346,5 +352,56 @@ func TestReorderDeadlineMovesOnAfterGiveUp(t *testing.T) {
 	d, ok := r.deadline()
 	if want := time.Unix(0, 0).Add(1500 * time.Microsecond); !ok || !d.Equal(want) || len(*got) != 2 {
 		t.Fatalf("deadline %v %v after %v; want %v, with seq 10 still held", d, ok, *got, want)
+	}
+}
+
+// TestSubscribeSlowOnFrameKeepsGap: time in OnFrame must not give up a gap that a frame of the same
+// message fills.
+func TestSubscribeSlowOnFrameKeepsGap(t *testing.T) {
+	var m []byte
+	for _, p := range []pushed{{wire.PortMktdata, at(0, 0)}, {wire.PortMktdata, at(0, 2)}, {wire.PortRefdata, at(0, 0)}, {wire.PortMktdata, at(0, 1)}} {
+		m = wiretest.AppendContainer(m, p.port, p.frame)
+	}
+	s := &server{deflate: true, echo: "bearer." + testKey, payload: [][]byte{m}}
+	var st Stats
+	n := 0
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := Subscribe(ctx, Options{
+		URL: s.start(t), Key: testKey, Stats: &st, ReorderWait: time.Millisecond,
+		OnFrame: func(p wire.Port, _ []byte) error {
+			if p == wire.PortRefdata {
+				time.Sleep(5 * time.Millisecond)
+			}
+			n++
+			if n == 4 {
+				return errStop
+			}
+			return nil
+		},
+	})
+	if !errors.Is(err, errStop) || st.Late.Load() != 0 {
+		t.Fatalf("Subscribe = %v with %d late; want all 4 frames", err, st.Late.Load())
+	}
+}
+
+func TestSubscribeReturnsPromptlyOnCancel(t *testing.T) {
+	msgs, _ := feed()
+	s := &server{deflate: true, echo: "bearer." + testKey, payload: msgs}
+	url := s.start(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() {
+		done <- Subscribe(ctx, Options{URL: url, Key: testKey, IdleTimeout: time.Minute, OnFrame: func(wire.Port, []byte) error { return nil }})
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Subscribe = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Subscribe still running 2s after cancel")
 	}
 }
