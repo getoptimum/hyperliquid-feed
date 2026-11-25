@@ -21,6 +21,7 @@ import (
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop) // a second Ctrl-C kills hlfeed even if a write to stdout blocks
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	if failed(err) {

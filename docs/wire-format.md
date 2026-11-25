@@ -342,8 +342,8 @@ by (Channel ID, Instrument ID).
   such a frame for a few milliseconds (the Go client waits 2 ms) before treating the frames between as lost.
 - **Reset Count** identifies a publisher session. When it changes on a channel, discard the channel's books,
   sequence numbers and open snapshots and start over; instrument definitions stay valid. Sequence Numbers
-  restart at 0. A frame of another Reset Count whose Send Timestamp is before the first frame you saw of the
-  current one is a straggler of an earlier session: drop it.
+  restart at 0. A frame of another Reset Count whose Send Timestamp is up to one second before the first frame
+  you saw of the current one is a straggler of an earlier session: drop it.
 - **Per-Instrument Seq** counts the book events (OrderAdd, OrderCancel, OrderExecute) of one instrument,
   across frames, with no holes. Snapshots and InstrumentResets do not reset it. It never wraps: the publisher
   starts a new Reset Count first.

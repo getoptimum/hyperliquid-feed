@@ -157,3 +157,21 @@ func TestNextMessageSkipsUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestStraggler(t *testing.T) {
+	const cur = uint64(10e9)
+	for _, c := range []struct {
+		reset uint8
+		ts    uint64
+		want  bool
+	}{
+		{5, cur - 1, true},                         // just before the session began
+		{6, cur - 1, false},                        // same session
+		{5, cur + 1, false},                        // sent after: a new session
+		{5, cur - wire.StragglerWindow - 1, false}, // far behind: a publisher clock running slow
+	} {
+		if got := wire.Straggler(wire.FrameHeader{ResetCount: c.reset, SendTsNs: c.ts}, 6, cur); got != c.want {
+			t.Errorf("reset %d ts %d: %v, want %v", c.reset, c.ts, got, c.want)
+		}
+	}
+}
