@@ -1,0 +1,379 @@
+{
+  "spec_revision": "edge-feed-spec 3a8f19c615aa9270e8581a22d45c6a9e780fee66 (2026-08-23); top-of-book 3.0.1; reference-data 1.0.2; market-by-price 1.0.0. strike-interval-v3.bin: edge-feed-spec 4bf2e03f3b1b883695727bd73300d7a1271e59bd; reference-data 1.1.0",
+  "vectors": [
+    {
+      "file": "quote-v3.bin",
+      "message": "Quote",
+      "type_id": "0x03",
+      "size": 60,
+      "schema_version": 3,
+      "fields": {
+        "instrument_id": 1,
+        "source_id": 2,
+        "update_flags": 3,
+        "source_timestamp_ns": 1700000000000000000,
+        "bid_price": 9999500,
+        "bid_qty": 12500,
+        "ask_price": 10000500,
+        "ask_qty": 7250,
+        "bid_source_count": 3,
+        "ask_source_count": 4
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "trade-v3.bin",
+      "message": "Trade",
+      "type_id": "0x04",
+      "size": 52,
+      "schema_version": 3,
+      "fields": {
+        "instrument_id": 1,
+        "source_id": 2,
+        "aggressor_side": 1,
+        "trade_flags": 2,
+        "source_timestamp_ns": 1700000000000000001,
+        "trade_price": 10000000,
+        "trade_qty": 500,
+        "trade_id": 987654321,
+        "cumulative_volume": 1000000
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "instrument-definition-v3.bin",
+      "message": "InstrumentDefinition",
+      "type_id": "0x02",
+      "size": 130,
+      "schema_version": 3,
+      "fields": {
+        "instrument_id": 1,
+        "source_id": 2,
+        "symbol": "BTC-USDT",
+        "leg1": "BTC",
+        "leg2": "USDT",
+        "asset_class": 1,
+        "price_exponent": -2,
+        "qty_exponent": -8,
+        "market_model": 1,
+        "tick_size": 1,
+        "lot_size": 1000,
+        "contract_value": 0,
+        "expiry_ns": 0,
+        "settle_type": 0,
+        "price_bound": 0,
+        "manifest_seq": 9
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "instrument-definition-v1.bin",
+      "message": "InstrumentDefinition",
+      "type_id": "0x02",
+      "size": 80,
+      "schema_version": 1,
+      "note": "Decode-only layout: no Source ID field, Symbol is char[16] instead of char[64]. Carries the same logical values as instrument-definition-v3.bin; source_id must decode as 0.",
+      "fields": {
+        "instrument_id": 1,
+        "source_id": 0,
+        "symbol": "BTC-USDT",
+        "leg1": "BTC",
+        "leg2": "USDT",
+        "asset_class": 1,
+        "price_exponent": -2,
+        "qty_exponent": -8,
+        "market_model": 1,
+        "tick_size": 1,
+        "lot_size": 1000,
+        "contract_value": 0,
+        "expiry_ns": 0,
+        "settle_type": 0,
+        "price_bound": 0,
+        "manifest_seq": 9
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "manifest-summary-v3.bin",
+      "message": "ManifestSummary",
+      "type_id": "0x07",
+      "size": 24,
+      "schema_version": 3,
+      "fields": {
+        "channel_id": 7,
+        "valid": 1,
+        "manifest_seq": 9,
+        "instrument_count": 1234,
+        "timestamp_ns": 1700000000000000002
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "strike-interval-v3.bin",
+      "message": "StrikeInterval",
+      "type_id": "0x09",
+      "size": 40,
+      "schema_version": 3,
+      "fields": {
+        "instrument_id": 1,
+        "source_id": 2,
+        "strike_exponent": -2,
+        "bound_flags": 7,
+        "lower_bound": 9270000,
+        "upper_bound": 9279999,
+        "fixing_time_ns": 1700000000000000003
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "level-update-v3.bin",
+      "message": "LevelUpdate",
+      "type_id": "0x40",
+      "size": 48,
+      "schema_version": 3,
+      "feed": "market-by-price",
+      "note": "Quantity is the absolute aggregate at the price after the change, never a delta; 0 removes the level. Action, Level Index and Update Reason are informational and must not gate the apply.",
+      "fields": {
+        "instrument_id": 1,
+        "source_id": 2,
+        "side": 1,
+        "action": 1,
+        "per_instrument_seq": 4242,
+        "price_raw": 10000500,
+        "qty_raw": 7250,
+        "timestamp_ns": 1700000000000000003,
+        "order_count": 5,
+        "level_index": 6,
+        "update_reason": 2,
+        "level_flags": 8
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "book-clear-v3.bin",
+      "message": "BookClear",
+      "type_id": "0x41",
+      "size": 36,
+      "schema_version": 3,
+      "feed": "market-by-price",
+      "note": "Not a resynchronisation signal. Scope=1 (from price) with Clear Side=2 (both) is malformed and decoders must refuse it: one price cannot bound two sides running in opposite directions.",
+      "fields": {
+        "instrument_id": 1,
+        "source_id": 2,
+        "clear_side": 1,
+        "scope": 1,
+        "per_instrument_seq": 4243,
+        "from_price_raw": 10000500,
+        "timestamp_ns": 1700000000000000004,
+        "clear_reason": 3
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "snapshot-begin-v3.bin",
+      "message": "SnapshotBegin",
+      "type_id": "0x20",
+      "size": 40,
+      "schema_version": 3,
+      "feed": "market-by-price",
+      "fields": {
+        "instrument_id": 1,
+        "anchor_seq": 918273645,
+        "total_levels": 2,
+        "snapshot_id": 77,
+        "last_instrument_seq": 4241,
+        "timestamp_ns": 1700000000000000005,
+        "depth_bound": 50
+      },
+      "flags_on_wire": 1,
+      "note": "Flags bit 0 is set because this message travels the snapshot port. The builder stamps it at push, after the body is encoded, so a vector taken from the encoder alone would carry 0 and every subscriber would count it as a snapshot-flag mismatch."
+    },
+    {
+      "file": "snapshot-level-v3.bin",
+      "message": "SnapshotLevel",
+      "type_id": "0x42",
+      "size": 32,
+      "schema_version": 3,
+      "feed": "market-by-price",
+      "note": "The Instrument ID is implied by the containing SnapshotBegin and is not repeated. Quantity is non-zero by rule; an empty level is represented by its absence. Flags bit 0 is set because this message travels the snapshot port. The builder stamps it at push, after the body is encoded, so a vector taken from the encoder alone would carry 0 and every subscriber would count it as a snapshot-flag mismatch.",
+      "fields": {
+        "snapshot_id": 77,
+        "price_raw": 9999500,
+        "qty_raw": 12500,
+        "order_count": 3,
+        "side": 0,
+        "level_flags": 4
+      },
+      "flags_on_wire": 1
+    },
+    {
+      "file": "snapshot-end-v3.bin",
+      "message": "SnapshotEnd",
+      "type_id": "0x22",
+      "size": 20,
+      "schema_version": 3,
+      "feed": "market-by-price",
+      "fields": {
+        "instrument_id": 1,
+        "anchor_seq": 918273645,
+        "snapshot_id": 77
+      },
+      "flags_on_wire": 1,
+      "note": "Flags bit 0 is set because this message travels the snapshot port. The builder stamps it at push, after the body is encoded, so a vector taken from the encoder alone would carry 0 and every subscriber would count it as a snapshot-flag mismatch."
+    },
+    {
+      "file": "level-update-from-event-v3.bin",
+      "message": "LevelUpdate",
+      "type_id": "0x40",
+      "size": 48,
+      "schema_version": 3,
+      "lowered_from": {
+        "event": "Level",
+        "instrument": {
+          "instrument_id": 1,
+          "price_exponent": -4,
+          "qty_exponent": -2,
+          "quoted_per_contract": null
+        },
+        "source_id": 2,
+        "source_ts_ns": 1700000000000000003,
+        "side": "ask",
+        "px": "1000.05",
+        "qty": "72.50",
+        "order_count": 5,
+        "presence": "new"
+      },
+      "fields": {
+        "instrument_id": 1,
+        "source_id": 2,
+        "side": 1,
+        "action": 1,
+        "per_instrument_seq": 1,
+        "price_raw": 10000500,
+        "qty_raw": 7250,
+        "timestamp_ns": 1700000000000000003,
+        "order_count": 5,
+        "level_index": 65535,
+        "update_reason": 0,
+        "level_flags": 0
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "book-clear-from-event-v3.bin",
+      "message": "BookClear",
+      "type_id": "0x41",
+      "size": 36,
+      "schema_version": 3,
+      "lowered_from": {
+        "event": "Clear",
+        "instrument": {
+          "instrument_id": 1,
+          "price_exponent": -4,
+          "qty_exponent": -2,
+          "quoted_per_contract": null
+        },
+        "source_id": 2,
+        "source_ts_ns": 1700000000000000004,
+        "scope": "from_price",
+        "side": "ask",
+        "px": "1000.05",
+        "preceded_by": "one Level event for this instrument, so the shared per-instrument series is at 1"
+      },
+      "fields": {
+        "instrument_id": 1,
+        "source_id": 2,
+        "clear_side": 1,
+        "scope": 1,
+        "per_instrument_seq": 2,
+        "from_price_raw": 10000500,
+        "timestamp_ns": 1700000000000000004,
+        "clear_reason": 0
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "snapshot-begin-from-event-v3.bin",
+      "message": "SnapshotBegin",
+      "type_id": "0x20",
+      "size": 40,
+      "schema_version": 3,
+      "lowered_from": {
+        "framing": "pulled from an adapter that wrote two levels",
+        "instrument": {
+          "instrument_id": 1,
+          "price_exponent": -4,
+          "qty_exponent": -2,
+          "quoted_per_contract": null
+        },
+        "anchor_seq": 918273645,
+        "timestamp_ns": 1700000000000000005,
+        "depth_bound": 50,
+        "note": "no delta was lowered for this instrument in this era, so Last Instrument Seq is 0"
+      },
+      "fields": {
+        "instrument_id": 1,
+        "anchor_seq": 918273645,
+        "total_levels": 2,
+        "snapshot_id": 1,
+        "last_instrument_seq": 0,
+        "timestamp_ns": 1700000000000000005,
+        "depth_bound": 50
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "snapshot-level-from-event-v3.bin",
+      "message": "SnapshotLevel",
+      "type_id": "0x42",
+      "size": 32,
+      "schema_version": 3,
+      "lowered_from": {
+        "framing": "the first level the adapter wrote, outward from the top of the bid",
+        "instrument": {
+          "instrument_id": 1,
+          "price_exponent": -4,
+          "qty_exponent": -2,
+          "quoted_per_contract": null
+        },
+        "side": "bid",
+        "px": "999.95",
+        "qty": "125.00",
+        "order_count": 3
+      },
+      "fields": {
+        "snapshot_id": 1,
+        "price_raw": 9999500,
+        "qty_raw": 12500,
+        "order_count": 3,
+        "side": 0,
+        "level_flags": 0
+      },
+      "flags_on_wire": 0
+    },
+    {
+      "file": "snapshot-end-from-event-v3.bin",
+      "message": "SnapshotEnd",
+      "type_id": "0x22",
+      "size": 20,
+      "schema_version": 3,
+      "lowered_from": {
+        "framing": "the same snapshot as snapshot-begin-from-event-v3.bin",
+        "instrument": {
+          "instrument_id": 1,
+          "price_exponent": -4,
+          "qty_exponent": -2,
+          "quoted_per_contract": null
+        },
+        "anchor_seq": 918273645
+      },
+      "fields": {
+        "instrument_id": 1,
+        "anchor_seq": 918273645,
+        "snapshot_id": 1
+      },
+      "flags_on_wire": 0
+    }
+  ],
+  "lowered_vectors_note": "Vectors whose file name carries `-from-event-` are produced by the venue adapter boundary rather than by a hand-written wire struct: the `lowered_from` block is the normalized event a venue states plus the instrument's exponents, and the bytes are what the shared lowering produces from them. They exist separately from the codec's own vectors because those set every field to a distinct value, including three the boundary cannot state - a level's Level Index, an Update Reason and a Clear Reason - so no normalized event can reproduce them."
+}
