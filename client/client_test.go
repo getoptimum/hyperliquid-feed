@@ -1,0 +1,251 @@
+package client
+
+import (
+	"bytes"
+	"compress/flate"
+	"context"
+	"crypto/sha1" // RFC 6455 fixes SHA-1 for Sec-WebSocket-Accept
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/getoptimum/hyperliquid-feed/internal/wiretest"
+	"github.com/getoptimum/hyperliquid-feed/wire"
+)
+
+const testKey = "ofk_test"
+
+// server is a feed endpoint written by hand, so it can send pre-compressed RSV1 frames as the
+// production relays do, echo any subprotocol, and fail the handshake with any status.
+type server struct {
+	deflate bool   // require permessage-deflate and send each payload compressed
+	echo    string // subprotocol to echo; "" echoes none
+	status  int    // non-zero fails the handshake with this status
+	hangUp  bool   // close the connection after the payloads
+	payload [][]byte
+	conns   atomic.Int32
+}
+
+func (s *server) start(tb testing.TB) string {
+	tb.Helper()
+	release := make(chan struct{})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.conns.Add(1)
+		ext := r.Header.Get("Sec-WebSocket-Extensions")
+		if s.status != 0 || (s.deflate && !strings.Contains(ext, "permessage-deflate")) {
+			http.Error(w, "refused", max(s.status, http.StatusBadRequest))
+			return
+		}
+		h := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		w.Header().Set("Upgrade", "websocket")
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Sec-WebSocket-Accept", base64.StdEncoding.EncodeToString(h[:]))
+		if s.echo != "" {
+			w.Header().Set("Sec-WebSocket-Protocol", s.echo)
+		}
+		if s.deflate {
+			w.Header().Set("Sec-WebSocket-Extensions", "permessage-deflate; server_no_context_takeover; client_no_context_takeover")
+		}
+		w.WriteHeader(http.StatusSwitchingProtocols)
+		nc, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = nc.Close() }()
+		for _, p := range s.payload {
+			first := byte(0x80 | 0x2) // FIN, binary
+			if s.deflate {
+				first |= 0x40 // RSV1: compressed
+				p = compress(tb, p)
+			}
+			_, _ = brw.Write(frameHeader(first, len(p)))
+			_, _ = brw.Write(p)
+		}
+		if brw.Flush() != nil || s.hangUp {
+			return
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	tb.Cleanup(func() { close(release); hs.Close() })
+	return "ws" + strings.TrimPrefix(hs.URL, "http")
+}
+
+// compress deflates p on its own, as permessage-deflate without context takeover does.
+func compress(tb testing.TB, p []byte) []byte {
+	tb.Helper()
+	var b bytes.Buffer
+	w, err := flate.NewWriter(&b, flate.BestSpeed)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	_, _ = w.Write(p)
+	if err := w.Flush(); err != nil {
+		tb.Fatal(err)
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte{0, 0, 0xff, 0xff})
+}
+
+func frameHeader(first byte, n int) []byte {
+	b := []byte{first}
+	switch {
+	case n < 126:
+		return append(b, byte(n))
+	case n < 1<<16:
+		return binary.BigEndian.AppendUint16(append(b, 126), uint16(n))
+	default:
+		return binary.BigEndian.AppendUint64(append(b, 127), uint64(n))
+	}
+}
+
+// feed returns two container messages holding three frames, and the frames in order.
+func feed() (msgs, frames [][]byte) {
+	w := wiretest.NewFrameWriter(1, wire.PortMktdata)
+	f1 := w.Frame(wire.OrderAdd{InstrumentID: 1, OrderID: 7, Price: 100, Quantity: 2})
+	f2 := w.Frame(wire.BatchBoundary{BatchID: 1})
+	f3 := wiretest.NewFrameWriter(1, wire.PortRefdata).Frame(wire.InstrumentDefinition{InstrumentID: 1, Symbol: wiretest.Symbol("BTC")})
+	m1 := wiretest.AppendContainer(wiretest.AppendContainer(nil, wire.PortMktdata, f1), wire.PortMktdata, f2)
+	return [][]byte{m1, wiretest.AppendContainer(nil, wire.PortRefdata, f3)}, [][]byte{f1, f2, f3}
+}
+
+var errStop = errors.New("stop")
+
+// collect subscribes until n frames arrived and returns them.
+func collect(t *testing.T, url string, n int, st *Stats) ([][]byte, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var got [][]byte
+	err := Subscribe(ctx, Options{
+		URL: url, Key: testKey, Stats: st, IdleTimeout: time.Second, MinBackoff: time.Millisecond,
+		OnFrame: func(_ wire.Port, f []byte) error {
+			got = append(got, bytes.Clone(f))
+			if len(got) == n {
+				return errStop
+			}
+			return nil
+		},
+	})
+	return got, err
+}
+
+func TestSubscribe(t *testing.T) {
+	msgs, frames := feed()
+	for _, deflate := range []bool{true, false} {
+		t.Run(map[bool]string{true: "deflate", false: "uncompressed"}[deflate], func(t *testing.T) {
+			s := &server{deflate: deflate, echo: "bearer." + testKey, payload: msgs}
+			got, err := collect(t, s.start(t), len(frames), nil)
+			if !errors.Is(err, errStop) {
+				t.Fatalf("Subscribe = %v", err)
+			}
+			for i := range frames {
+				if !bytes.Equal(got[i], frames[i]) {
+					t.Fatalf("frame %d differs", i)
+				}
+			}
+		})
+	}
+}
+
+func TestSubscribeReconnects(t *testing.T) {
+	msgs, frames := feed()
+	s := &server{deflate: true, echo: "bearer." + testKey, payload: msgs, hangUp: true}
+	var st Stats
+	got, err := collect(t, s.start(t), 2*len(frames), &st)
+	if !errors.Is(err, errStop) || len(got) != 2*len(frames) || st.Reconnects.Load() == 0 || s.conns.Load() < 2 {
+		t.Fatalf("err %v, %d frames, %d reconnects, %d conns", err, len(got), st.Reconnects.Load(), s.conns.Load())
+	}
+}
+
+func TestSubscribeCountsMalformed(t *testing.T) {
+	msgs, frames := feed()
+	s := &server{deflate: true, echo: "bearer." + testKey, payload: append([][]byte{{9, 9, 9}}, msgs...)}
+	var st Stats
+	if _, err := collect(t, s.start(t), len(frames), &st); !errors.Is(err, errStop) {
+		t.Fatal(err)
+	}
+	if st.Malformed.Load() != 1 || st.Messages.Load() != 3 || st.Frames.Load() != 3 {
+		t.Fatalf("malformed %d, messages %d, frames %d", st.Malformed.Load(), st.Messages.Load(), st.Frames.Load())
+	}
+}
+
+func TestHandshakeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		s    *server
+		want error
+	}{
+		{"compression required", &server{status: http.StatusBadRequest}, ErrCompressionRequired},
+		{"unauthorized", &server{status: http.StatusUnauthorized}, ErrKeyRejected},
+		{"forbidden", &server{status: http.StatusForbidden}, ErrKeyRejected},
+		{"no echo", &server{deflate: true}, ErrNotSelected},
+		{"case-folded echo", &server{deflate: true, echo: "bearer.OFK_TEST"}, ErrNotSelected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := tc.s.start(t)
+			if _, err := collect(t, url, 1, nil); !errors.Is(err, tc.want) {
+				t.Fatalf("Subscribe = %v, want %v", err, tc.want)
+			}
+			if tc.s.conns.Load() != 1 {
+				t.Fatalf("%d attempts; a handshake error must not be retried", tc.s.conns.Load())
+			}
+		})
+	}
+	if _, err := Dial(context.Background(), "ws://127.0.0.1:1", ""); err == nil {
+		t.Fatal("empty key accepted")
+	}
+}
+
+func TestEndpoint(t *testing.T) {
+	if u, err := Endpoint("cmh", "mbo"); err != nil || u != "wss://turbo-cmh.getoptimum.io/hl-mbo" {
+		t.Fatalf("%q %v", u, err)
+	}
+	if u, err := Endpoint("nrt", "tob"); err != nil || u != "wss://turbo-nrt.getoptimum.io/hl-tob" {
+		t.Fatalf("%q %v", u, err)
+	}
+	for _, c := range [][2]string{{"lon", "mbo"}, {"cmh", "l2"}} {
+		if _, err := Endpoint(c[0], c[1]); err == nil {
+			t.Errorf("%v accepted", c)
+		}
+	}
+}
+
+func TestReadKeyFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "k")
+	for _, tc := range []struct{ body, want string }{
+		{"ofk_abc\n", "ofk_abc"},
+		{"a b\n", ""},
+		{"ofk_a\nofk_b\n", ""},
+		{"", ""},
+		{" \n", ""},
+		{"\ufeffofk_abc\n", ""},
+		{"ofk_a,ofk_b", ""},
+	} {
+		if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		k, err := ReadKeyFile(p)
+		if k != tc.want || (tc.want == "") != (err != nil) {
+			t.Errorf("ReadKeyFile(%q) = %q, %v; want %q", tc.body, k, err, tc.want)
+		}
+	}
+	// The error names what is really in the file: a byte order mark, or a stray Latin-1 byte.
+	for body, want := range map[string]string{"\ufeffofk_abc\n": `"\ufeff"`, "ofk_\xe9\n": `"\xe9"`} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadKeyFile(p); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ReadKeyFile(%q) error %v, want it to name %s", body, err, want)
+		}
+	}
+}
