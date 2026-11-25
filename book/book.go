@@ -273,7 +273,6 @@ func (b *Books) mktdata(c *channel, seq uint64, typ uint8, msg []byte) {
 	}
 	switch {
 	case d.instSeq <= inst.lastInst:
-		// Duplicate or late.
 	case d.instSeq == inst.lastInst+1:
 		ch, ok := inst.apply(&d)
 		if ok {

@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -156,6 +158,18 @@ func TestReorder(t *testing.T) {
 			0,
 		},
 		{
+			"the oldest held frame sets the wait",
+			[]step{{push: mkt(9, 13)}, {advance: 900 * time.Microsecond, push: mkt(11)}, {advance: 200 * time.Microsecond, push: []pushed{{wire.PortRefdata, at(0, 0)}}}},
+			[]string{"0/0:9", "1/0:0", "0/0:11", "0/0:13"},
+			0,
+		},
+		{
+			"a second copy of a held frame is a duplicate",
+			[]step{{push: mkt(0, 2, 2, 1)}},
+			[]string{"0/0:0", "0/0:1", "0/0:2"},
+			1,
+		},
+		{
 			"renumbered stream restarts the line",
 			[]step{{push: mkt(far, 0, 1)}},
 			[]string{fmt.Sprintf("0/0:%d", far), "0/0:0", "0/0:1"},
@@ -285,5 +299,37 @@ func TestSubscribeGivesUpGapWithoutTraffic(t *testing.T) {
 	}
 	if d := time.Since(start); d > 500*time.Millisecond || st.Reconnects.Load() != 0 {
 		t.Fatalf("held frame released after %s and %d reconnects; want the 2ms wait", d, st.Reconnects.Load())
+	}
+}
+
+// TestSubscribeSlowOnFrameIsNotIdle: time spent in OnFrame must not count as a silent connection.
+func TestSubscribeSlowOnFrameIsNotIdle(t *testing.T) {
+	msg := func(f []byte) []byte { return wiretest.AppendContainer(nil, wire.PortMktdata, f) }
+	s := &server{deflate: true, echo: "bearer." + testKey, payload: [][]byte{msg(at(0, 0)), msg(at(0, 1)), msg(at(0, 2)), msg(at(0, 3))}}
+	var st Stats
+	n := 0
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := Subscribe(ctx, Options{
+		URL: s.start(t), Key: testKey, Stats: &st, IdleTimeout: 100 * time.Millisecond,
+		OnFrame: func(wire.Port, []byte) error {
+			time.Sleep(150 * time.Millisecond)
+			n++
+			if n == 4 {
+				return errStop
+			}
+			return nil
+		},
+	})
+	if !errors.Is(err, errStop) || st.Reconnects.Load() != 0 {
+		t.Fatalf("Subscribe = %v after %d reconnects; want errStop and none", err, st.Reconnects.Load())
+	}
+}
+
+func TestSessionReportsNoConnectOnDialFailure(t *testing.T) {
+	s := &server{status: http.StatusServiceUnavailable}
+	o := &Options{URL: s.start(t), Key: testKey, Stats: &Stats{}, Logger: slog.New(slog.DiscardHandler)}
+	if connected, err := session(context.Background(), o); err == nil || !connected.IsZero() {
+		t.Fatalf("session = %v, %v; a failed dial must not count toward a stable session", connected, err)
 	}
 }

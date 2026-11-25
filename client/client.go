@@ -161,8 +161,7 @@ func Subscribe(ctx context.Context, opts Options) error {
 
 	backoff := opts.MinBackoff
 	for {
-		start := time.Now()
-		err := session(ctx, &opts)
+		connected, err := session(ctx, &opts)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -174,7 +173,7 @@ func Subscribe(ctx context.Context, opts Options) error {
 			errors.Is(err, ErrInvalidKey):
 			return err
 		}
-		if time.Since(start) >= stableAfter {
+		if !connected.IsZero() && time.Since(connected) >= stableAfter {
 			backoff = opts.MinBackoff
 		}
 		opts.Logger.Warn("session ended; reconnecting", "url", opts.URL, "in", backoff, "err", err)
@@ -206,13 +205,15 @@ type read struct {
 	err error
 }
 
-func session(ctx context.Context, o *Options) error {
+// session returns when it connected (zero if it did not) and why it ended.
+func session(ctx context.Context, o *Options) (time.Time, error) {
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	c, err := Dial(dctx, o.URL, o.Key)
 	cancel()
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
+	connected := time.Now()
 	defer func() { _ = c.CloseNow() }()
 	o.Logger.Info("connected", "url", o.URL)
 
@@ -250,23 +251,24 @@ func session(ctx context.Context, o *Options) error {
 		select {
 		case <-gapC:
 			if err := r.expire(); err != nil {
-				return frameError{err}
+				return connected, frameError{err}
 			}
+			idle.Reset(o.IdleTimeout)
 			continue
 		case <-idle.C:
 			rd.err = fmt.Errorf("no message for %s", o.IdleTimeout)
 		case rd = <-reads:
-			idle.Reset(o.IdleTimeout)
 		}
 		if rd.err != nil {
 			if ferr := r.flush(); ferr != nil {
-				return frameError{ferr}
+				return connected, frameError{ferr}
 			}
-			return rd.err
+			return connected, rd.err
 		}
 		if err := handle(o, r, rd); err != nil {
-			return err
+			return connected, err
 		}
+		idle.Reset(o.IdleTimeout) // a slow OnFrame is not a silent connection
 	}
 }
 

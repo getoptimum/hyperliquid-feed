@@ -20,18 +20,18 @@ const (
 // reorderer restores Sequence Number order per (channel, port). A relay forwards whichever copy of a
 // message reaches it first over several paths, so a message can overtake the one before it.
 type reorderer struct {
-	wait   time.Duration
-	emit   func(wire.Port, []byte) error
-	late   *atomic.Uint64
-	now    func() time.Time
-	resets map[uint8]era // current session per channel
-	lines  map[lineKey]*line
-	fresh  map[uint8]bool // channels whose session began here, so every line starts at 0
+	wait  time.Duration
+	emit  func(wire.Port, []byte) error
+	late  *atomic.Uint64
+	now   func() time.Time
+	eras  map[uint8]*era // current session per channel
+	lines map[lineKey]*line
 }
 
 type era struct {
 	reset  uint8
 	sendTs uint64 // Send Timestamp of the first frame seen from it
+	fresh  bool   // the session began on this connection, so every line starts at 0
 }
 
 type lineKey struct {
@@ -40,21 +40,21 @@ type lineKey struct {
 }
 
 type line struct {
-	port wire.Port
-	next uint64
-	held map[uint64]heldFrame
+	port   wire.Port
+	next   uint64
+	held   map[uint64]heldFrame
+	oldest time.Time // earliest arrival among held
 }
 
 type heldFrame struct {
 	frame []byte
-	at    time.Time // arrival: a frame waits at most wait from here
+	at    time.Time // a frame waits at most wait from its arrival
 }
 
 func newReorderer(wait time.Duration, emit func(wire.Port, []byte) error, late *atomic.Uint64) *reorderer {
 	return &reorderer{
 		wait: wait, emit: emit, late: late, now: time.Now,
-		resets: map[uint8]era{}, lines: map[lineKey]*line{},
-		fresh: map[uint8]bool{},
+		eras: map[uint8]*era{}, lines: map[lineKey]*line{},
 	}
 }
 
@@ -65,35 +65,24 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 	if !ok || r.wait <= 0 {
 		return r.emit(port, frame)
 	}
-	if cur, ok := r.resets[h.ChannelID]; !ok {
-		r.resets[h.ChannelID] = era{h.ResetCount, h.SendTsNs}
-	} else if cur.reset != h.ResetCount {
-		if wire.Straggler(h, cur.reset, cur.sendTs) {
-			r.late.Add(1)
-			return r.expire()
-		}
+	e := r.eras[h.ChannelID]
+	switch {
+	case e == nil:
+		r.eras[h.ChannelID] = &era{reset: h.ResetCount, sendTs: h.SendTsNs}
+	case e.reset == h.ResetCount:
+	case wire.Straggler(h, e.reset, e.sendTs):
+		r.late.Add(1)
+		return r.expire()
+	default:
 		// A new session spans every port, so the old one's held frames all go first.
 		if err := r.releaseChannel(h.ChannelID); err != nil {
 			return err
 		}
-		r.resets[h.ChannelID] = era{h.ResetCount, h.SendTsNs}
-		r.fresh[h.ChannelID] = true
+		r.eras[h.ChannelID] = &era{reset: h.ResetCount, sendTs: h.SendTsNs, fresh: true}
 	}
-	k := lineKey{h.ChannelID, port}
-	l := r.lines[k]
-	if l != nil && h.Seq < l.next && l.next-h.Seq > lateWindow {
-		if err := r.release(l); err != nil {
-			return err
-		}
-		l = &line{port: port, next: h.Seq, held: map[uint64]heldFrame{}}
-		r.lines[k] = l
-	}
-	if l == nil {
-		l = &line{port: port, next: h.Seq, held: map[uint64]heldFrame{}}
-		if r.fresh[h.ChannelID] {
-			l.next = 0 // Sequence Numbers restart at 0, so an earlier frame may still come
-		}
-		r.lines[k] = l
+	l, err := r.line(lineKey{h.ChannelID, port}, h.Seq)
+	if err != nil {
+		return err
 	}
 	switch {
 	case h.Seq < l.next:
@@ -107,9 +96,17 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 			return err
 		}
 	default:
-		l.held[h.Seq] = heldFrame{slices.Clone(frame), r.now()} // a frame aliases its whole message
+		if _, dup := l.held[h.Seq]; dup {
+			r.late.Add(1)
+			break
+		}
+		now := r.now()
+		if len(l.held) == 0 {
+			l.oldest = now
+		}
+		l.held[h.Seq] = heldFrame{slices.Clone(frame), now} // a frame aliases its whole message
 		if len(l.held) > maxHeld {
-			if err := r.skip(l); err != nil {
+			if err := r.giveUp(l, first(l)); err != nil {
 				return err
 			}
 		}
@@ -117,17 +114,40 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 	return r.expire()
 }
 
-// expire gives up gaps older than wait.
+// line returns the line for k, starting one at seq if there is none.
+func (r *reorderer) line(k lineKey, seq uint64) (*line, error) {
+	l := r.lines[k]
+	if l != nil && seq < l.next && l.next-seq > lateWindow {
+		if err := r.release(l); err != nil {
+			return nil, err
+		}
+		l = nil
+	}
+	if l == nil {
+		l = &line{port: k.port, next: seq, held: map[uint64]heldFrame{}}
+		if e := r.eras[k.ch]; e != nil && e.fresh {
+			l.next = 0 // Sequence Numbers restart at 0, so an earlier frame may still come
+		}
+		r.lines[k] = l
+	}
+	return l, nil
+}
+
+// expire gives up every gap below a frame that has waited its full wait.
 func (r *reorderer) expire() error {
 	now := r.now()
 	for _, l := range r.lines {
-		for len(l.held) > 0 {
-			if _, f := first(l); now.Sub(f.at) < r.wait {
-				break
+		if len(l.held) == 0 || now.Sub(l.oldest) < r.wait {
+			continue
+		}
+		var upTo uint64
+		for s, f := range l.held {
+			if now.Sub(f.at) >= r.wait {
+				upTo = max(upTo, s)
 			}
-			if err := r.skip(l); err != nil {
-				return err
-			}
+		}
+		if err := r.giveUp(l, upTo); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -142,7 +162,9 @@ func (r *reorderer) flush() error {
 		}
 		delete(r.lines, k)
 	}
-	clear(r.fresh)
+	for _, e := range r.eras {
+		e.fresh = false
+	}
 	return nil
 }
 
@@ -158,44 +180,36 @@ func (r *reorderer) releaseChannel(ch uint8) error {
 	return nil
 }
 
-// release sends every held frame of l in order.
 func (r *reorderer) release(l *line) error {
 	if len(l.held) == 0 {
 		return nil
 	}
-	seqs := slices.Sorted(maps.Keys(l.held))
-	held := l.held
-	l.held, l.next = map[uint64]heldFrame{}, seqs[len(seqs)-1]+1
-	for _, s := range seqs {
-		if err := r.emit(l.port, held[s].frame); err != nil {
+	return r.giveUp(l, slices.Max(slices.Collect(maps.Keys(l.held))))
+}
+
+// giveUp sends the held frames up to seq in order, skipping the gaps between them, then any
+// frames that follow on without a gap.
+func (r *reorderer) giveUp(l *line, seq uint64) error {
+	var out []uint64
+	for s := range l.held {
+		if s <= seq {
+			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	for _, s := range out {
+		f := l.held[s]
+		delete(l.held, s)
+		l.next = s + 1
+		if err := r.emit(l.port, f.frame); err != nil {
 			return err
 		}
 	}
-	return nil
-}
-
-// skip gives up the line's first gap and sends the frames after it.
-func (r *reorderer) skip(l *line) error {
-	l.next, _ = first(l)
 	return r.drain(l)
 }
 
-// first is the lowest held frame, the one right after the line's gap.
-func first(l *line) (uint64, heldFrame) {
-	var seq uint64
-	var f heldFrame
-	for s, h := range l.held {
-		if f.frame == nil || s < seq {
-			seq, f = s, h
-		}
-	}
-	return seq, f
-}
-
 func (r *reorderer) drain(l *line) error {
-	if len(l.held) == 0 {
-		return nil
-	}
+	n := len(l.held)
 	for {
 		f, ok := l.held[l.next]
 		if !ok {
@@ -207,24 +221,40 @@ func (r *reorderer) drain(l *line) error {
 			return err
 		}
 	}
+	if len(l.held) < n || len(l.held) == 0 {
+		l.oldest = time.Time{}
+		for _, f := range l.held {
+			if l.oldest.IsZero() || f.at.Before(l.oldest) {
+				l.oldest = f.at
+			}
+		}
+	}
 	return nil
 }
 
-// deadline is when the oldest open gap is due to be given up.
+// first is the lowest held Sequence Number, the frame right after the line's gap.
+func first(l *line) uint64 {
+	var seq uint64
+	found := false
+	for s := range l.held {
+		if !found || s < seq {
+			seq, found = s, true
+		}
+	}
+	return seq
+}
+
+// deadline is when the oldest held frame is due to be given up.
 func (r *reorderer) deadline() (time.Time, bool) {
 	var d time.Time
 	for _, l := range r.lines {
-		if len(l.held) == 0 {
-			continue
-		}
-		if _, f := first(l); d.IsZero() || f.at.Before(d) {
-			d = f.at
+		if len(l.held) > 0 && (d.IsZero() || l.oldest.Before(d)) {
+			d = l.oldest
 		}
 	}
 	return d.Add(r.wait), !d.IsZero()
 }
 
-// header reads the frame header of either feed.
 func header(frame []byte) (wire.FrameHeader, bool) {
 	h, _, err := wire.ParseFrameAs(wire.MagicMBO, frame)
 	if errors.Is(err, wire.ErrBadMagic) {
