@@ -229,6 +229,12 @@ func TestHandshakeErrors(t *testing.T) {
 			t.Fatalf("Dial with key %q = %v, want ErrInvalidKey", k, err)
 		}
 	}
+	for _, u := range []string{"", "turbo.example", "http://x/hl-mbo", "ws:///hl-mbo"} {
+		err := Subscribe(context.Background(), Options{URL: u, Key: testKey, OnFrame: func(wire.Port, []byte) error { return nil }})
+		if err == nil || !strings.Contains(err.Error(), "want ws://") {
+			t.Fatalf("Subscribe with URL %q = %v, want an immediate URL error", u, err)
+		}
+	}
 	s := &server{deflate: true}
 	err := Subscribe(context.Background(), Options{URL: s.start(t), Key: "a b", OnFrame: func(wire.Port, []byte) error { return nil }})
 	if !errors.Is(err, ErrInvalidKey) || s.conns.Load() != 0 {

@@ -106,7 +106,7 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 		}
 		l.held[h.Seq] = heldFrame{slices.Clone(frame), now} // a frame aliases its whole message
 		if len(l.held) > maxHeld {
-			if err := r.giveUp(l, first(l)); err != nil {
+			if err := r.giveUp(l, slices.Min(slices.Collect(maps.Keys(l.held)))); err != nil {
 				return err
 			}
 		}
@@ -114,7 +114,6 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 	return r.expire()
 }
 
-// line returns the line for k, starting one at seq if there is none.
 func (r *reorderer) line(k lineKey, seq uint64) (*line, error) {
 	l := r.lines[k]
 	if l != nil && seq < l.next && l.next-seq > lateWindow {
@@ -197,6 +196,7 @@ func (r *reorderer) giveUp(l *line, seq uint64) error {
 		}
 	}
 	slices.Sort(out)
+	defer setOldest(l)
 	for _, s := range out {
 		f := l.held[s]
 		delete(l.held, s)
@@ -209,7 +209,13 @@ func (r *reorderer) giveUp(l *line, seq uint64) error {
 }
 
 func (r *reorderer) drain(l *line) error {
-	n := len(l.held)
+	if n := len(l.held); n > 0 {
+		defer func() {
+			if len(l.held) < n {
+				setOldest(l)
+			}
+		}()
+	}
 	for {
 		f, ok := l.held[l.next]
 		if !ok {
@@ -221,30 +227,19 @@ func (r *reorderer) drain(l *line) error {
 			return err
 		}
 	}
-	if len(l.held) < n || len(l.held) == 0 {
-		l.oldest = time.Time{}
-		for _, f := range l.held {
-			if l.oldest.IsZero() || f.at.Before(l.oldest) {
-				l.oldest = f.at
-			}
-		}
-	}
 	return nil
 }
 
-// first is the lowest held Sequence Number, the frame right after the line's gap.
-func first(l *line) uint64 {
-	var seq uint64
-	found := false
-	for s := range l.held {
-		if !found || s < seq {
-			seq, found = s, true
+// setOldest recomputes the cached arrival that expire and deadline check, after frames left.
+func setOldest(l *line) {
+	l.oldest = time.Time{}
+	for _, f := range l.held {
+		if l.oldest.IsZero() || f.at.Before(l.oldest) {
+			l.oldest = f.at
 		}
 	}
-	return seq
 }
 
-// deadline is when the oldest held frame is due to be given up.
 func (r *reorderer) deadline() (time.Time, bool) {
 	var d time.Time
 	for _, l := range r.lines {

@@ -333,3 +333,18 @@ func TestSessionReportsNoConnectOnDialFailure(t *testing.T) {
 		t.Fatalf("session = %v, %v; a failed dial must not count toward a stable session", connected, err)
 	}
 }
+
+func TestReorderDeadlineMovesOnAfterGiveUp(t *testing.T) {
+	r, c, got, _ := newTestReorderer(time.Millisecond)
+	pushAll(t, r, mkt(4, 6))
+	c.t = c.t.Add(500 * time.Microsecond)
+	pushAll(t, r, mkt(10))
+	c.t = c.t.Add(600 * time.Microsecond)
+	if err := r.expire(); err != nil {
+		t.Fatal(err)
+	}
+	d, ok := r.deadline()
+	if want := time.Unix(0, 0).Add(1500 * time.Microsecond); !ok || !d.Equal(want) || len(*got) != 2 {
+		t.Fatalf("deadline %v %v after %v; want %v, with seq 10 still held", d, ok, *got, want)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -47,13 +48,13 @@ func Endpoint(metro, feed string) (string, error) {
 	return "wss://turbo-" + metro + ".getoptimum.io/hl-" + feed, nil
 }
 
-// Dial connects to url with key, sent as the websocket subprotocol "bearer.<key>", and offers
+// Dial connects to feedURL with key, sent as the websocket subprotocol "bearer.<key>", and offers
 // permessage-deflate without context takeover, which compressed feeds require.
-func Dial(ctx context.Context, url, key string) (*websocket.Conn, error) {
+func Dial(ctx context.Context, feedURL, key string) (*websocket.Conn, error) {
 	if key == "" || strings.IndexFunc(key, notToken) >= 0 {
 		return nil, ErrInvalidKey
 	}
-	c, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+	c, resp, err := websocket.Dial(ctx, feedURL, &websocket.DialOptions{
 		Subprotocols:    []string{"bearer." + key},
 		CompressionMode: websocket.CompressionNoContextTakeover,
 	})
@@ -145,6 +146,9 @@ const stableAfter = 10 * time.Second
 func Subscribe(ctx context.Context, opts Options) error {
 	if opts.OnFrame == nil {
 		return errors.New("client: OnFrame is required")
+	}
+	if u, err := url.Parse(opts.URL); err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.Host == "" {
+		return fmt.Errorf("client: URL %q: want ws:// or wss://host/path", opts.URL)
 	}
 	if opts.Stats == nil {
 		opts.Stats = &Stats{}
@@ -253,10 +257,14 @@ func session(ctx context.Context, o *Options) (time.Time, error) {
 			if err := r.expire(); err != nil {
 				return connected, frameError{err}
 			}
-			idle.Reset(o.IdleTimeout)
 			continue
 		case <-idle.C:
-			rd.err = fmt.Errorf("no message for %s", o.IdleTimeout)
+			// A message that came while OnFrame ran is not silence.
+			select {
+			case rd = <-reads:
+			default:
+				rd.err = fmt.Errorf("no message for %s", o.IdleTimeout)
+			}
 		case rd = <-reads:
 		}
 		if rd.err != nil {
@@ -272,7 +280,6 @@ func session(ctx context.Context, o *Options) (time.Time, error) {
 	}
 }
 
-// handle passes one message's frames to the reorderer.
 func handle(o *Options, r *reorderer, rd read) error {
 	o.Stats.Messages.Add(1)
 	if rd.typ != websocket.MessageBinary {
