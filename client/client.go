@@ -29,6 +29,7 @@ var (
 	ErrCompressionRequired = errors.New("client: server requires permessage-deflate (HTTP 400)")
 	ErrKeyRejected         = errors.New("client: key rejected (HTTP 401 or 403)")
 	ErrNotSelected         = errors.New("client: server did not accept the bearer subprotocol")
+	ErrInvalidKey          = errors.New("client: key is empty or holds a character a key cannot contain")
 )
 
 // Endpoint returns the feed URL for a metro (nrt, iad or cmh) and a feed (mbo or tob).
@@ -49,8 +50,8 @@ func Endpoint(metro, feed string) (string, error) {
 // Dial connects to url with key, sent as the websocket subprotocol "bearer.<key>", and offers
 // permessage-deflate without context takeover, which compressed feeds require.
 func Dial(ctx context.Context, url, key string) (*websocket.Conn, error) {
-	if key == "" {
-		return nil, errors.New("client: empty key")
+	if key == "" || strings.IndexFunc(key, notToken) >= 0 {
+		return nil, ErrInvalidKey
 	}
 	c, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{
 		Subprotocols:    []string{"bearer." + key},
@@ -111,6 +112,7 @@ type Stats struct {
 	Frames     atomic.Uint64
 	Malformed  atomic.Uint64 // binary messages that were not a valid container, delivered nothing
 	Notices    atomic.Uint64 // text messages: the server's notice that it skipped this client ahead
+	Late       atomic.Uint64 // frames dropped as duplicates or after their gap was given up
 	Reconnects atomic.Uint64
 }
 
@@ -118,9 +120,10 @@ type Stats struct {
 type Options struct {
 	URL string
 	Key string
-	// OnFrame receives each frame in Sequence Number order per channel and port. A frame held past
-	// ReorderWait for a missing one goes out after the gap, and the missing one, if it comes, after
-	// that. frame is valid only during the call. A non-nil error ends Subscribe with that error.
+	// OnFrame receives each frame once, in Sequence Number order per channel and port. A frame that
+	// overtook an earlier one waits for it (ReorderWait); once that gap is given up, a frame from it
+	// is dropped and counted in Stats.Late. frame is valid only during the call. A non-nil error
+	// ends Subscribe with that error.
 	OnFrame func(port wire.Port, frame []byte) error
 	Stats   *Stats       // optional
 	Logger  *slog.Logger // optional; connection events at Info, failures at Warn
@@ -129,7 +132,8 @@ type Options struct {
 	MinBackoff  time.Duration // default 250ms
 	MaxBackoff  time.Duration // default 10s
 	// ReorderWait is how long a frame that overtook an earlier one waits for it; default 2ms,
-	// negative disables reordering. The wait ends at the first message after it.
+	// negative disables reordering and duplicate dropping. The wait is checked as messages arrive,
+	// so a gap is given up at the first message after it.
 	ReorderWait time.Duration
 }
 
@@ -137,8 +141,8 @@ type Options struct {
 const stableAfter = 10 * time.Second
 
 // Subscribe keeps a session to opts.URL until ctx ends, reconnecting with backoff, and returns
-// ctx.Err(), a handshake error (ErrCompressionRequired, ErrKeyRejected, ErrNotSelected), or
-// OnFrame's error. Malformed messages are counted and skipped.
+// ctx.Err(), a handshake or key error (ErrCompressionRequired, ErrKeyRejected, ErrNotSelected,
+// ErrInvalidKey), or OnFrame's error. Malformed messages are counted and skipped.
 func Subscribe(ctx context.Context, opts Options) error {
 	if opts.OnFrame == nil {
 		return errors.New("client: OnFrame is required")
@@ -167,7 +171,8 @@ func Subscribe(ctx context.Context, opts Options) error {
 		switch {
 		case errors.As(err, &fe):
 			return fe.err
-		case errors.Is(err, ErrCompressionRequired), errors.Is(err, ErrKeyRejected), errors.Is(err, ErrNotSelected):
+		case errors.Is(err, ErrCompressionRequired), errors.Is(err, ErrKeyRejected), errors.Is(err, ErrNotSelected),
+			errors.Is(err, ErrInvalidKey):
 			return err
 		}
 		if time.Since(start) >= stableAfter {
@@ -205,7 +210,7 @@ func session(ctx context.Context, o *Options) error {
 	}
 	defer func() { _ = c.CloseNow() }()
 	o.Logger.Info("connected", "url", o.URL)
-	r := newReorderer(o.ReorderWait, o.OnFrame)
+	r := newReorderer(o.ReorderWait, o.OnFrame, &o.Stats.Late)
 	for {
 		rctx, cancel := context.WithTimeout(ctx, o.IdleTimeout)
 		typ, msg, err := c.Read(rctx)

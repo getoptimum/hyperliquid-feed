@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,104 +19,128 @@ type clock struct{ t time.Time }
 
 func (c *clock) now() time.Time { return c.t }
 
-// frames returns n consecutive mktdata frames of channel 1 with Reset Count reset.
-func frames(n int, reset uint8) [][]byte {
-	w := wiretest.NewFrameWriter(1, wire.PortMktdata)
-	w.ResetCount = reset
-	out := make([][]byte, n)
-	for i := range out {
-		out[i] = w.Frame(wire.BatchBoundary{BatchID: uint32(i)})
+// at returns an empty frame of channel 1 with Reset Count reset and Sequence Number seq.
+func at(reset uint8, seq uint64) []byte {
+	f := make([]byte, wire.FrameHeaderLen)
+	wiretest.PutFrameHeader(wire.MagicMBO, f, wire.FrameHeader{ChannelID: 1, Seq: seq, ResetCount: reset, FrameLen: wire.FrameHeaderLen})
+	return f
+}
+
+type pushed struct {
+	port  wire.Port
+	frame []byte
+}
+
+func mkt(seqs ...uint64) []pushed {
+	var ps []pushed
+	for _, s := range seqs {
+		ps = append(ps, pushed{wire.PortMktdata, at(0, s)})
 	}
-	return out
+	return ps
 }
 
-func seqOf(f []byte) string {
-	h, _ := header(f)
-	return fmt.Sprintf("%d:%d", h.ResetCount, h.Seq)
-}
-
-func newTestReorderer(wait time.Duration) (*reorderer, *clock, *[]string) {
+func newTestReorderer(wait time.Duration) (*reorderer, *clock, *[]string, *atomic.Uint64) {
 	c := &clock{t: time.Unix(0, 0)}
 	var got []string
-	r := newReorderer(wait, func(_ wire.Port, f []byte) error { got = append(got, seqOf(f)); return nil })
+	late := &atomic.Uint64{}
+	r := newReorderer(wait, func(p wire.Port, f []byte) error {
+		h, _ := header(f)
+		got = append(got, fmt.Sprintf("%d/%d:%d", p, h.ResetCount, h.Seq))
+		return nil
+	}, late)
 	r.now = c.now
-	return r, c, &got
+	return r, c, &got, late
 }
 
-func pushAll(t *testing.T, r *reorderer, fs ...[]byte) {
+func pushAll(t *testing.T, r *reorderer, ps []pushed) {
 	t.Helper()
-	for _, f := range fs {
-		if err := r.push(wire.PortMktdata, f); err != nil {
+	for _, p := range ps {
+		if err := r.push(p.port, p.frame); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
+// step advances the clock, then pushes frames, then flushes if asked.
+type step struct {
+	advance time.Duration
+	push    []pushed
+	flush   bool
+}
+
 func TestReorder(t *testing.T) {
-	f := frames(5, 0)
-	g := frames(2, 1)
+	far := uint64(lateWindow + 10)
 	for _, tc := range []struct {
-		name string
-		run  func(r *reorderer, c *clock)
-		want []string
+		name  string
+		steps []step
+		want  []string
+		late  uint64
 	}{
+		{"gap fills", []step{{push: mkt(0, 2, 3, 1)}}, []string{"0/0:0", "0/0:1", "0/0:2", "0/0:3"}, 0},
+		{"duplicate and behind dropped", []step{{push: mkt(2, 0, 2, 3)}}, []string{"0/0:2", "0/0:3"}, 2},
 		{
-			"gap fills", func(r *reorderer, _ *clock) { pushAll(t, r, f[0], f[2], f[3], f[1]) },
-			[]string{"0:0", "0:1", "0:2", "0:3"},
+			"gap given up after wait, then its frame dropped",
+			[]step{{push: mkt(0, 2)}, {advance: 2 * time.Millisecond, push: mkt(4, 1)}},
+			[]string{"0/0:0", "0/0:2"},
+			1,
 		},
 		{
-			"behind passes through", func(r *reorderer, _ *clock) { pushAll(t, r, f[2], f[0], f[3]) },
-			[]string{"0:2", "0:0", "0:3"},
+			"second gap waits anew",
+			[]step{{push: mkt(0, 2, 4)}, {advance: 2 * time.Millisecond, push: mkt(5)}},
+			[]string{"0/0:0", "0/0:2"},
+			0,
 		},
-		{"gap given up after wait", func(r *reorderer, c *clock) {
-			pushAll(t, r, f[0], f[2])
-			c.t = c.t.Add(2 * time.Millisecond)
-			pushAll(t, r, f[4], f[1])
-		}, []string{"0:0", "0:2", "0:1"}},
-		{"second gap waits anew", func(r *reorderer, c *clock) {
-			pushAll(t, r, f[0], f[2], f[4])
-			c.t = c.t.Add(2 * time.Millisecond)
-			pushAll(t, r, f[0])
-		}, []string{"0:0", "0:0", "0:2"}},
+		{"flush", []step{{push: mkt(0, 3, 2), flush: true}}, []string{"0/0:0", "0/0:2", "0/0:3"}, 0},
 		{
-			"reset count change releases", func(r *reorderer, _ *clock) { pushAll(t, r, f[0], f[2], g[0], g[1]) },
-			[]string{"0:0", "0:2", "1:0", "1:1"},
+			"ports are independent",
+			[]step{{push: append(mkt(0, 2), pushed{wire.PortRefdata, at(0, 0)})}},
+			[]string{"0/0:0", "1/0:0"},
+			0,
 		},
-		{"flush", func(r *reorderer, _ *clock) {
-			pushAll(t, r, f[0], f[3], f[2])
-			_ = r.flush()
-		}, []string{"0:0", "0:2", "0:3"}},
+		{
+			"new reset count releases every port first",
+			[]step{{push: []pushed{
+				{wire.PortSnapshot, at(0, 0)},
+				{wire.PortSnapshot, at(0, 2)},
+				{wire.PortMktdata, at(1, 0)},
+				{wire.PortSnapshot, at(1, 0)},
+			}}},
+			[]string{"2/0:0", "2/0:2", "0/1:0", "2/1:0"},
+			0,
+		},
+		{
+			"renumbered stream restarts the line",
+			[]step{{push: mkt(far, 0, 1)}},
+			[]string{fmt.Sprintf("0/0:%d", far), "0/0:0", "0/0:1"},
+			0,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, c, got := newTestReorderer(time.Millisecond)
-			tc.run(r, c)
-			if !slices.Equal(*got, tc.want) {
-				t.Fatalf("got %v, want %v", *got, tc.want)
+			r, c, got, late := newTestReorderer(time.Millisecond)
+			for _, st := range tc.steps {
+				c.t = c.t.Add(st.advance)
+				pushAll(t, r, st.push)
+				if st.flush {
+					if err := r.flush(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if !slices.Equal(*got, tc.want) || late.Load() != tc.late {
+				t.Fatalf("got %v, %d late; want %v, %d", *got, late.Load(), tc.want, tc.late)
 			}
 		})
 	}
 }
 
 func TestReorderCap(t *testing.T) {
-	r, _, got := newTestReorderer(time.Hour)
-	f := frames(maxHeld+3, 0)
-	pushAll(t, r, f[0])
-	pushAll(t, r, f[2:]...)
-	if len(*got) != len(f)-1 || r.pending != 0 {
-		t.Fatalf("%d frames out, %d lines pending; want %d, 0", len(*got), r.pending, len(f)-1)
+	r, _, got, _ := newTestReorderer(time.Hour)
+	pushAll(t, r, mkt(0))
+	for s := uint64(2); s <= maxHeld+2; s++ {
+		pushAll(t, r, mkt(s))
 	}
-}
-
-func TestReorderPortsIndependent(t *testing.T) {
-	r, _, got := newTestReorderer(time.Hour)
-	f := frames(3, 0)
-	ref := wiretest.NewFrameWriter(1, wire.PortRefdata).Frame(wire.BatchBoundary{})
-	pushAll(t, r, f[0], f[2])
-	if err := r.push(wire.PortRefdata, ref); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(*got, []string{"0:0", "0:0"}) {
-		t.Fatalf("got %v; a mktdata gap must not hold refdata", *got)
+	if len(*got) != maxHeld+2 || r.pending != 0 {
+		t.Fatalf("%d frames out, %d lines pending; want %d, 0", len(*got), r.pending, maxHeld+2)
 	}
 }
 
@@ -184,7 +209,7 @@ func TestSubscribeReordersForBook(t *testing.T) {
 
 // TestSubscribeNoticeReleasesHeld: a notice means messages were skipped, so a held frame goes out.
 func TestSubscribeNoticeReleasesHeld(t *testing.T) {
-	f := frames(3, 0)
+	f := [][]byte{at(0, 0), at(0, 1), at(0, 2)}
 	msg := func(f []byte) []byte { return wiretest.AppendContainer(nil, wire.PortMktdata, f) }
 	s := &server{
 		deflate: true, echo: "bearer." + testKey,

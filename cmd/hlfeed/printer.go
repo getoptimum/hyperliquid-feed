@@ -108,37 +108,46 @@ type head struct {
 	InstrumentID uint32 `json:"instrument_id"`
 }
 
+// definition prints an InstrumentDefinition the first time it arrives or when it changes.
+func (p *printer) definition(ch uint8, msg []byte) {
+	m, err := wire.DecodeInstrumentDefinition(msg)
+	if err != nil {
+		p.malformed++
+		return
+	}
+	k := instKey{ch, m.InstrumentID}
+	if old, ok := p.defs[k]; ok && old == m {
+		return
+	}
+	p.defs[k] = m
+	if _, sym, ok := p.def(ch, m.InstrumentID); ok {
+		p.emit(struct {
+			head
+			Leg1          string `json:"leg1"`
+			Leg2          string `json:"leg2"`
+			PriceExponent int8   `json:"price_exponent"`
+			QtyExponent   int8   `json:"qty_exponent"`
+			TickSize      string `json:"tick_size"`
+			LotSize       string `json:"lot_size"`
+		}{
+			head{"instrument", ch, sym, m.InstrumentID},
+			wire.Text(m.Leg1[:]), wire.Text(m.Leg2[:]),
+			m.PriceExponent, m.QtyExponent, wire.Scale(m.TickSize, m.PriceExponent), wire.Scale(m.LotSize, m.QtyExponent),
+		})
+	}
+}
+
 func (p *printer) event(ch, typ uint8, msg []byte) {
 	switch typ {
 	case wire.TypeInstrumentDefinition:
-		m, err := wire.DecodeInstrumentDefinition(msg)
+		p.definition(ch, msg)
+	case wire.TypeOrderAdd:
+		m, err := wire.DecodeOrderAdd(msg)
 		if err != nil {
 			p.malformed++
 			return
 		}
-		k := instKey{ch, m.InstrumentID}
-		if old, ok := p.defs[k]; ok && old == m {
-			return
-		}
-		p.defs[k] = m
-		if _, sym, ok := p.def(ch, m.InstrumentID); ok {
-			p.emit(struct {
-				head
-				Leg1          string `json:"leg1"`
-				Leg2          string `json:"leg2"`
-				PriceExponent int8   `json:"price_exponent"`
-				QtyExponent   int8   `json:"qty_exponent"`
-				TickSize      string `json:"tick_size"`
-				LotSize       string `json:"lot_size"`
-			}{
-				head{"instrument", ch, sym, m.InstrumentID},
-				wire.Text(m.Leg1[:]), wire.Text(m.Leg2[:]),
-				m.PriceExponent, m.QtyExponent, wire.Scale(m.TickSize, m.PriceExponent), wire.Scale(m.LotSize, m.QtyExponent),
-			})
-		}
-	case wire.TypeOrderAdd:
-		m, err := wire.DecodeOrderAdd(msg)
-		if d, sym, ok := p.def(ch, m.InstrumentID); err == nil && ok {
+		if d, sym, ok := p.def(ch, m.InstrumentID); ok {
 			p.emit(struct {
 				head
 				Seq     uint32 `json:"seq"`
@@ -156,7 +165,11 @@ func (p *printer) event(ch, typ uint8, msg []byte) {
 		}
 	case wire.TypeOrderCancel:
 		m, err := wire.DecodeOrderCancel(msg)
-		if _, sym, ok := p.def(ch, m.InstrumentID); err == nil && ok {
+		if err != nil {
+			p.malformed++
+			return
+		}
+		if _, sym, ok := p.def(ch, m.InstrumentID); ok {
 			p.emit(struct {
 				head
 				Seq     uint32 `json:"seq"`
@@ -167,7 +180,11 @@ func (p *printer) event(ch, typ uint8, msg []byte) {
 		}
 	case wire.TypeOrderExecute:
 		m, err := wire.DecodeOrderExecute(msg)
-		if d, sym, ok := p.def(ch, m.InstrumentID); err == nil && ok {
+		if err != nil {
+			p.malformed++
+			return
+		}
+		if d, sym, ok := p.def(ch, m.InstrumentID); ok {
 			p.emit(struct {
 				head
 				Seq       uint32 `json:"seq"`
@@ -187,7 +204,11 @@ func (p *printer) event(ch, typ uint8, msg []byte) {
 		}
 	case wire.TypeTrade:
 		m, err := wire.DecodeTrade(msg)
-		if d, sym, ok := p.def(ch, m.InstrumentID); err == nil && ok {
+		if err != nil {
+			p.malformed++
+			return
+		}
+		if d, sym, ok := p.def(ch, m.InstrumentID); ok {
 			p.emit(struct {
 				head
 				TradeID   uint64 `json:"trade_id"`
@@ -203,7 +224,11 @@ func (p *printer) event(ch, typ uint8, msg []byte) {
 		}
 	case wire.TypeQuote:
 		m, err := wire.DecodeQuote(msg)
-		if d, sym, ok := p.def(ch, m.InstrumentID); err == nil && ok {
+		if err != nil {
+			p.malformed++
+			return
+		}
+		if d, sym, ok := p.def(ch, m.InstrumentID); ok {
 			type quoteSide struct {
 				Price  string `json:"price"`
 				Qty    string `json:"qty"`
@@ -225,7 +250,11 @@ func (p *printer) event(ch, typ uint8, msg []byte) {
 		}
 	case wire.TypeInstrumentReset:
 		m, err := wire.DecodeInstrumentReset(msg)
-		if _, sym, ok := p.def(ch, m.InstrumentID); err == nil && ok {
+		if err != nil {
+			p.malformed++
+			return
+		}
+		if _, sym, ok := p.def(ch, m.InstrumentID); ok {
 			p.emit(struct {
 				head
 				Reason uint8  `json:"reason"`
@@ -233,9 +262,12 @@ func (p *printer) event(ch, typ uint8, msg []byte) {
 			}{head{"reset", ch, sym, m.InstrumentID}, m.Reason, m.Timestamp})
 		}
 	case wire.TypeBatchBoundary:
-		if m, err := wire.DecodeBatchBoundary(msg); err == nil {
-			p.emit(block{"block", ch, m.BatchID, m.BatchTime})
+		m, err := wire.DecodeBatchBoundary(msg)
+		if err != nil {
+			p.malformed++
+			return
 		}
+		p.emit(block{"block", ch, m.BatchID, m.BatchTime})
 	}
 }
 

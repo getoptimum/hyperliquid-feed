@@ -100,7 +100,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		},
 	})
 	log.Info("stopped", "messages", st.Messages.Load(), "frames", st.Frames.Load(),
-		"malformed_messages", st.Malformed.Load(), "malformed_frames", p.malformed, "notices", st.Notices.Load(),
-		"reconnects", st.Reconnects.Load())
+		"malformed_messages", st.Malformed.Load(), "malformed_frames", p.malformed,
+		"notices", st.Notices.Load(), "late_frames", st.Late.Load(), "reconnects", st.Reconnects.Load())
 	return err
 }

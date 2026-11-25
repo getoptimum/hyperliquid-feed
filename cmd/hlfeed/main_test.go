@@ -170,6 +170,25 @@ func TestHelpIsNotAFailure(t *testing.T) {
 	}
 }
 
+func TestEventsCountsShortMessages(t *testing.T) {
+	h := newHarness(t)
+	h.send(wire.PortRefdata, btc(0, "BTC"))
+	h.out.Reset()
+	types := []uint8{
+		wire.TypeOrderAdd, wire.TypeOrderCancel, wire.TypeOrderExecute, wire.TypeTrade,
+		wire.TypeQuote, wire.TypeInstrumentReset, wire.TypeBatchBoundary,
+	}
+	for _, typ := range types {
+		msg := make([]byte, wire.MsgHeaderLen)
+		msg[0], msg[1] = typ, wire.MsgHeaderLen
+		h.p.event(1, typ, msg)
+	}
+	h.want()
+	if h.p.malformed != len(types) {
+		t.Fatalf("malformed %d, want %d", h.p.malformed, len(types))
+	}
+}
+
 func TestParseFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{},

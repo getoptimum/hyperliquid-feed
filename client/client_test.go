@@ -224,8 +224,15 @@ func TestHandshakeErrors(t *testing.T) {
 			}
 		})
 	}
-	if _, err := Dial(context.Background(), "ws://127.0.0.1:1", ""); err == nil {
-		t.Fatal("empty key accepted")
+	for _, k := range []string{"", "a b", "ofk\n"} {
+		if _, err := Dial(context.Background(), "ws://127.0.0.1:1", k); !errors.Is(err, ErrInvalidKey) {
+			t.Fatalf("Dial with key %q = %v, want ErrInvalidKey", k, err)
+		}
+	}
+	s := &server{deflate: true}
+	err := Subscribe(context.Background(), Options{URL: s.start(t), Key: "a b", OnFrame: func(wire.Port, []byte) error { return nil }})
+	if !errors.Is(err, ErrInvalidKey) || s.conns.Load() != 0 {
+		t.Fatalf("Subscribe with a bad key = %v after %d attempts; want ErrInvalidKey at once", err, s.conns.Load())
 	}
 }
 
