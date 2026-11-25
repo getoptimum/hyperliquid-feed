@@ -405,3 +405,35 @@ func TestSubscribeReturnsPromptlyOnCancel(t *testing.T) {
 		t.Fatal("Subscribe still running 2s after cancel")
 	}
 }
+
+// TestSubscribeBackloggedGivesUpGap: a consumer that always has a message waiting must still give up
+// a gap once its deadline passes.
+func TestSubscribeBackloggedGivesUpGap(t *testing.T) {
+	payload := [][]byte{wiretest.AppendContainer(nil, wire.PortMktdata, at(0, 0))}
+	for seq := uint64(2); seq < 202; seq++ {
+		m := wiretest.AppendContainer(nil, wire.PortMktdata, at(0, seq))
+		payload = append(payload, wiretest.AppendContainer(m, wire.PortRefdata, at(0, seq)))
+	}
+	s := &server{deflate: true, echo: "bearer." + testKey, payload: payload}
+	mkt := 0
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := Subscribe(ctx, Options{
+		URL: s.start(t), Key: testKey, IdleTimeout: 5 * time.Second, ReorderWait: time.Millisecond,
+		OnFrame: func(p wire.Port, _ []byte) error {
+			if p == wire.PortRefdata {
+				time.Sleep(5 * time.Millisecond) // the consumer keeps a message waiting
+				return nil
+			}
+			mkt++
+			if mkt == 2 {
+				return errStop
+			}
+			return nil
+		},
+	})
+	if d := time.Since(start); !errors.Is(err, errStop) || d > 400*time.Millisecond {
+		t.Fatalf("Subscribe = %v after %s; the gap must not wait out the backlog", err, d)
+	}
+}

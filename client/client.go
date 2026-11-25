@@ -247,11 +247,13 @@ func session(ctx context.Context, o *Options) (time.Time, error) {
 	defer gap.Stop()
 	for {
 		var gapC <-chan time.Time
-		if d, ok := r.deadline(); ok {
+		d, held := r.deadline()
+		if held {
 			gap.Reset(time.Until(d))
 			gapC = gap.C
 		}
 		var rd read
+		got := true
 		select {
 		case <-ctx.Done():
 			if err := r.flush(); err != nil {
@@ -259,14 +261,10 @@ func session(ctx context.Context, o *Options) (time.Time, error) {
 			}
 			return connected, ctx.Err()
 		case <-gapC:
-			// A message already read may fill the gap.
 			select {
 			case rd = <-reads:
 			default:
-				if err := r.expire(); err != nil {
-					return connected, frameError{err}
-				}
-				continue
+				got = false
 			}
 		case <-idle.C:
 			// A message that came while OnFrame ran is not silence.
@@ -276,6 +274,15 @@ func session(ctx context.Context, o *Options) (time.Time, error) {
 				rd.err = fmt.Errorf("no message for %s", o.IdleTimeout)
 			}
 		case rd = <-reads:
+		}
+		// A message read before the deadline may fill the gap; one read after it is too late.
+		if held && !time.Now().Before(d) && (!got || !rd.at.Before(d)) {
+			if err := r.expire(); err != nil {
+				return connected, frameError{err}
+			}
+		}
+		if !got {
+			continue
 		}
 		if rd.err != nil {
 			if ferr := r.flush(); ferr != nil {
