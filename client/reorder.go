@@ -137,8 +137,8 @@ func (r *reorderer) line(k lineKey, seq uint64) (*line, error) {
 	return l, nil
 }
 
-func (r *reorderer) expire() error {
-	now := r.now()
+// expire gives up the frames that had waited their full wait by now.
+func (r *reorderer) expire(now time.Time) error {
 	for _, l := range r.lines {
 		if len(l.held) == 0 || now.Sub(l.oldest) < r.wait {
 			continue

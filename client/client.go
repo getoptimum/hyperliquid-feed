@@ -133,7 +133,7 @@ type Options struct {
 	MinBackoff  time.Duration // default 250ms
 	MaxBackoff  time.Duration // default 10s
 	// ReorderWait is how long a frame that overtook an earlier one waits for it; default 2ms,
-	// negative disables reordering and duplicate dropping.
+	// negative disables reordering and dropping duplicates, late frames and session stragglers.
 	ReorderWait time.Duration
 }
 
@@ -275,9 +275,13 @@ func session(ctx context.Context, o *Options) (time.Time, error) {
 			}
 		case rd = <-reads:
 		}
-		// A message read before the deadline may fill the gap; one read after it is too late.
-		if held && !time.Now().Before(d) && (!got || !rd.at.Before(d)) {
-			if err := r.expire(); err != nil {
+		// A message read before a frame's deadline may still fill its gap, so the cutoff is its read time.
+		cutoff := r.now()
+		if got {
+			cutoff = rd.at
+		}
+		if held && !cutoff.Before(d) {
+			if err := r.expire(cutoff); err != nil {
 				return connected, frameError{err}
 			}
 		}

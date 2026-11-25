@@ -182,7 +182,7 @@ func TestReorder(t *testing.T) {
 			for _, st := range tc.steps {
 				if st.advance > 0 {
 					c.t = c.t.Add(st.advance)
-					if err := r.expire(); err != nil {
+					if err := r.expire(r.now()); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -346,7 +346,7 @@ func TestReorderDeadlineMovesOnAfterGiveUp(t *testing.T) {
 	c.t = c.t.Add(500 * time.Microsecond)
 	pushAll(t, r, mkt(10))
 	c.t = c.t.Add(600 * time.Microsecond)
-	if err := r.expire(); err != nil {
+	if err := r.expire(r.now()); err != nil {
 		t.Fatal(err)
 	}
 	d, ok := r.deadline()
@@ -435,5 +435,21 @@ func TestSubscribeBackloggedGivesUpGap(t *testing.T) {
 	})
 	if d := time.Since(start); !errors.Is(err, errStop) || d > 400*time.Millisecond {
 		t.Fatalf("Subscribe = %v after %s; the gap must not wait out the backlog", err, d)
+	}
+}
+
+// TestReorderExpireCutoff: frames still within their wait at the cutoff stay held.
+func TestReorderExpireCutoff(t *testing.T) {
+	r, c, got, late := newTestReorderer(time.Millisecond)
+	pushAll(t, r, mkt(5, 7))
+	c.t = c.t.Add(500 * time.Microsecond)
+	pushAll(t, r, mkt(10))
+	c.t = c.t.Add(time.Second) // the consumer was slow
+	if err := r.expire(time.Unix(0, 0).Add(1200 * time.Microsecond)); err != nil {
+		t.Fatal(err)
+	}
+	pushAll(t, r, mkt(8, 9))
+	if want := []string{"0/0:5", "0/0:7", "0/0:8", "0/0:9", "0/0:10"}; !slices.Equal(*got, want) || late.Load() != 0 {
+		t.Fatalf("got %v, %d late; want %v, 0", *got, late.Load(), want)
 	}
 }
