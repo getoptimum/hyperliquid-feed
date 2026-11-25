@@ -465,7 +465,7 @@ func (b *Books) restart(c *channel, inst *Instrument, minAnchor uint64) {
 	inst.snap, inst.Orders, inst.Status = nil, nil, AwaitingSnapshot
 }
 
-// channelReset discards everything the channel held, as a Reset Count change requires.
+// channelReset discards the channel's books and sequence state, as a Reset Count change requires.
 func (b *Books) channelReset(c *channel) {
 	b.l.Reset(c.id)
 	for _, inst := range c.insts {
@@ -473,5 +473,11 @@ func (b *Books) channelReset(c *channel) {
 			b.l.Clear(c.id, inst)
 		}
 	}
-	*c = channel{id: c.id, insts: map[uint32]*Instrument{}}
+	insts := map[uint32]*Instrument{}
+	for id, inst := range c.insts {
+		if inst.Def != nil { // an Instrument ID keeps its meaning across sessions
+			insts[id] = &Instrument{ID: id, Def: inst.Def}
+		}
+	}
+	*c = channel{id: c.id, insts: insts}
 }

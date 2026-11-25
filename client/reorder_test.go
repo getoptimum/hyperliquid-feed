@@ -109,6 +109,36 @@ func TestReorder(t *testing.T) {
 			0,
 		},
 		{
+			"straggler of the replaced session dropped",
+			[]step{{push: []pushed{
+				{wire.PortMktdata, at(0, 100)},
+				{wire.PortMktdata, at(1, 0)},
+				{wire.PortMktdata, at(1, 1)},
+				{wire.PortSnapshot, at(0, 50)},
+				{wire.PortMktdata, at(1, 2)},
+			}}},
+			[]string{"0/0:100", "0/1:0", "0/1:1", "0/1:2"},
+			1,
+		},
+		{
+			"replaced session returning later is new",
+			[]step{{push: []pushed{{wire.PortMktdata, at(0, 5)}, {wire.PortMktdata, at(1, 0)}}}, {advance: 2 * time.Second, push: mkt(0)}},
+			[]string{"0/0:5", "0/1:0", "0/0:0"},
+			0,
+		},
+		{
+			"partly filled gap restarts its wait",
+			[]step{{push: mkt(4, 7, 10)}, {advance: 900 * time.Microsecond, push: mkt(5, 6)}, {advance: 200 * time.Microsecond, push: mkt(8)}, {push: mkt(9)}},
+			[]string{"0/0:4", "0/0:5", "0/0:6", "0/0:7", "0/0:8", "0/0:9", "0/0:10"},
+			0,
+		},
+		{
+			"flush restarts the lines",
+			[]step{{push: mkt(0), flush: true}, {push: mkt(1000)}},
+			[]string{"0/0:0", "0/0:1000"},
+			0,
+		},
+		{
 			"renumbered stream restarts the line",
 			[]step{{push: mkt(far, 0, 1)}},
 			[]string{fmt.Sprintf("0/0:%d", far), "0/0:0", "0/0:1"},

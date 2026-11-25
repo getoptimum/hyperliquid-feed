@@ -15,6 +15,9 @@ const (
 	maxHeld = 4096
 	// lateWindow: a frame further behind than this is a renumbered stream, not a straggler.
 	lateWindow = 1 << 16
+	// retiredFor: frames of a replaced Reset Count are stragglers this long; after it, that Reset
+	// Count returning is a new session.
+	retiredFor = time.Second
 )
 
 // reorderer restores Sequence Number order per (channel, port). A relay forwards whichever copy of a
@@ -24,7 +27,8 @@ type reorderer struct {
 	emit    func(wire.Port, []byte) error
 	late    *atomic.Uint64
 	now     func() time.Time
-	resets  map[uint8]uint8 // Reset Count per channel
+	resets  map[uint8]uint8        // Reset Count per channel
+	retired map[[2]uint8]time.Time // (channel, Reset Count) replaced, and when
 	lines   map[lineKey]*line
 	pending int // lines holding frames
 }
@@ -44,7 +48,7 @@ type line struct {
 func newReorderer(wait time.Duration, emit func(wire.Port, []byte) error, late *atomic.Uint64) *reorderer {
 	return &reorderer{
 		wait: wait, emit: emit, late: late, now: time.Now,
-		resets: map[uint8]uint8{}, lines: map[lineKey]*line{},
+		resets: map[uint8]uint8{}, retired: map[[2]uint8]time.Time{}, lines: map[lineKey]*line{},
 	}
 }
 
@@ -56,10 +60,15 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 		return r.emit(port, frame)
 	}
 	if reset, ok := r.resets[h.ChannelID]; ok && reset != h.ResetCount {
+		if at, ok := r.retired[[2]uint8{h.ChannelID, h.ResetCount}]; ok && r.now().Sub(at) < retiredFor {
+			r.late.Add(1) // a straggler from the session just replaced
+			return r.expire()
+		}
 		// A new session spans every port, so the old one's held frames all go first.
 		if err := r.releaseChannel(h.ChannelID); err != nil {
 			return err
 		}
+		r.retired[[2]uint8{h.ChannelID, reset}] = r.now()
 	}
 	r.resets[h.ChannelID] = h.ResetCount
 	k := lineKey{h.ChannelID, port}
@@ -117,12 +126,14 @@ func (r *reorderer) expire() error {
 	return nil
 }
 
-// flush releases every held frame in order, for when the gaps can no longer fill.
+// flush releases every held frame in order, for when the gaps can no longer fill. The lines
+// restart, since the server may have skipped ahead.
 func (r *reorderer) flush() error {
-	for _, l := range r.lines {
+	for k, l := range r.lines {
 		if err := r.release(l); err != nil {
 			return err
 		}
+		delete(r.lines, k)
 	}
 	return nil
 }
@@ -172,6 +183,7 @@ func (r *reorderer) drain(l *line) error {
 		if !ok {
 			break
 		}
+		l.since = r.now() // the next gap, if any, opens now
 		delete(l.held, l.next)
 		l.next++
 		if err := r.emit(l.port, f); err != nil {

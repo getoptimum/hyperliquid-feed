@@ -169,6 +169,20 @@ func TestRebootstrapDropsClearedOrders(t *testing.T) {
 	}
 }
 
+func TestChannelResetKeepsDefinitions(t *testing.T) {
+	f := newFeed(t)
+	f.send(wire.PortRefdata, wire.InstrumentDefinition{InstrumentID: 7})
+	snap(f, 0, 0, 1)
+	for p := range f.w {
+		f.w[p].Reset(1)
+	}
+	f.send(wire.PortMktdata, wire.Heartbeat{})
+	inst := f.b.Instrument(1, 7)
+	if inst == nil || inst.Def == nil || inst.Status != AwaitingSnapshot || inst.Orders != nil {
+		t.Fatalf("after a channel reset: %+v", inst)
+	}
+}
+
 func TestInvalidPort(t *testing.T) {
 	f := newFeed(t)
 	fr := f.w[wire.PortMktdata].Frame(wire.Heartbeat{})
