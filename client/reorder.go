@@ -3,6 +3,7 @@ package client
 import (
 	"errors"
 	"maps"
+	"math"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -92,7 +93,12 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 		if err := r.emit(port, frame); err != nil {
 			return err
 		}
-		if err := r.drain(l); err != nil {
+		n := len(l.held)
+		err := r.drain(l)
+		if len(l.held) < n {
+			setOldest(l)
+		}
+		if err != nil {
 			return err
 		}
 	default:
@@ -132,7 +138,6 @@ func (r *reorderer) line(k lineKey, seq uint64) (*line, error) {
 	return l, nil
 }
 
-// expire gives up every gap below a frame that has waited its full wait.
 func (r *reorderer) expire() error {
 	now := r.now()
 	for _, l := range r.lines {
@@ -183,7 +188,7 @@ func (r *reorderer) release(l *line) error {
 	if len(l.held) == 0 {
 		return nil
 	}
-	return r.giveUp(l, slices.Max(slices.Collect(maps.Keys(l.held))))
+	return r.giveUp(l, math.MaxUint64)
 }
 
 // giveUp sends the held frames up to seq in order, skipping the gaps between them, then any
@@ -196,26 +201,22 @@ func (r *reorderer) giveUp(l *line, seq uint64) error {
 		}
 	}
 	slices.Sort(out)
-	defer setOldest(l)
 	for _, s := range out {
 		f := l.held[s]
 		delete(l.held, s)
 		l.next = s + 1
 		if err := r.emit(l.port, f.frame); err != nil {
+			setOldest(l)
 			return err
 		}
 	}
-	return r.drain(l)
+	err := r.drain(l)
+	setOldest(l)
+	return err
 }
 
+// drain leaves l.oldest stale when it sends frames; the caller refreshes it.
 func (r *reorderer) drain(l *line) error {
-	if n := len(l.held); n > 0 {
-		defer func() {
-			if len(l.held) < n {
-				setOldest(l)
-			}
-		}()
-	}
 	for {
 		f, ok := l.held[l.next]
 		if !ok {

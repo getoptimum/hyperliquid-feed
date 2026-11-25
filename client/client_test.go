@@ -242,6 +242,20 @@ func TestHandshakeErrors(t *testing.T) {
 	}
 }
 
+func TestOnFrameErrorWinsOverCancel(t *testing.T) {
+	msgs, _ := feed()
+	s := &server{deflate: true, echo: "bearer." + testKey, payload: msgs}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := Subscribe(ctx, Options{URL: s.start(t), Key: testKey, OnFrame: func(wire.Port, []byte) error {
+		cancel()
+		return errStop
+	}})
+	if !errors.Is(err, errStop) {
+		t.Fatalf("Subscribe = %v, want OnFrame's error", err)
+	}
+}
+
 func TestEndpoint(t *testing.T) {
 	if u, err := Endpoint("cmh", "mbo"); err != nil || u != "wss://turbo-cmh.getoptimum.io/hl-mbo" {
 		t.Fatalf("%q %v", u, err)

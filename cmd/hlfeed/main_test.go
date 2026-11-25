@@ -68,6 +68,9 @@ func TestEventsMBO(t *testing.T) {
 	h.want()
 	h.send(wire.PortRefdata, btc(0, "BTC"))
 	h.send(wire.PortRefdata, btc(0, "BTC")) // repeated definitions print once
+	reseq := btc(0, "BTC")
+	reseq.ManifestSeq = 9 // another instrument changed
+	h.send(wire.PortRefdata, reseq)
 	h.want(`{"type":"instrument","channel":1,"symbol":"BTC","instrument_id":0,"leg1":"BTC","leg2":"USDC","price_exponent":-1,"qty_exponent":-5,"tick_size":"0.1","lot_size":"0.00001"}`)
 	h.send(wire.PortMktdata,
 		wire.OrderAdd{InstrumentID: 0, PerInstrumentSeq: 1, OrderID: 7, Side: wire.SideAsk, Price: 970005, Quantity: 150000, EnterTimestamp: 11},

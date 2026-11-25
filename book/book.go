@@ -397,7 +397,6 @@ func (b *Books) snapshot(c *channel, typ uint8, msg []byte) {
 	}
 }
 
-// complete installs a finished snapshot and replays the buffered deltas after its anchor.
 func (b *Books) complete(c *channel, inst *Instrument) {
 	s := inst.snap
 	inst.snap, c.openInst = nil, nil

@@ -114,6 +114,11 @@ type head struct {
 	InstrumentID uint32 `json:"instrument_id"`
 }
 
+func sameDef(a, b wire.InstrumentDefinition) bool {
+	a.ManifestSeq = b.ManifestSeq
+	return a == b
+}
+
 // definition prints an InstrumentDefinition the first time it arrives or when it changes.
 func (p *printer) definition(ch uint8, msg []byte) {
 	m, err := wire.DecodeInstrumentDefinition(msg)
@@ -122,7 +127,9 @@ func (p *printer) definition(ch uint8, msg []byte) {
 		return
 	}
 	k := instKey{ch, m.InstrumentID}
-	if old, ok := p.defs[k]; ok && old == m {
+	// Manifest Seq changes whenever any instrument does, and is not printed.
+	if old, ok := p.defs[k]; ok && sameDef(old, m) {
+		p.defs[k] = m
 		return
 	}
 	p.defs[k] = m

@@ -113,7 +113,7 @@ type Stats struct {
 	Frames     atomic.Uint64
 	Malformed  atomic.Uint64 // binary messages that were not a valid container, delivered nothing
 	Notices    atomic.Uint64 // text messages: the server's notice that it skipped this client ahead
-	Late       atomic.Uint64 // frames dropped as duplicates or after their gap was given up
+	Late       atomic.Uint64 // frames dropped: duplicates, from a given-up gap, or of an earlier session
 	Reconnects atomic.Uint64
 }
 
@@ -159,6 +159,7 @@ func Subscribe(ctx context.Context, opts Options) error {
 	opts.IdleTimeout = orDefault(opts.IdleTimeout, 5*time.Second)
 	opts.MinBackoff = orDefault(opts.MinBackoff, 250*time.Millisecond)
 	opts.MaxBackoff = orDefault(opts.MaxBackoff, 10*time.Second)
+	opts.MinBackoff = min(opts.MinBackoff, opts.MaxBackoff)
 	if opts.ReorderWait == 0 {
 		opts.ReorderWait = 2 * time.Millisecond
 	}
@@ -166,13 +167,12 @@ func Subscribe(ctx context.Context, opts Options) error {
 	backoff := opts.MinBackoff
 	for {
 		connected, err := session(ctx, &opts)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		var fe frameError
 		switch {
 		case errors.As(err, &fe):
 			return fe.err
+		case ctx.Err() != nil:
+			return ctx.Err()
 		case errors.Is(err, ErrCompressionRequired), errors.Is(err, ErrKeyRejected), errors.Is(err, ErrNotSelected),
 			errors.Is(err, ErrInvalidKey):
 			return err
@@ -198,7 +198,6 @@ func orDefault(d, def time.Duration) time.Duration {
 	return def
 }
 
-// frameError carries OnFrame's error out of a session.
 type frameError struct{ err error }
 
 func (e frameError) Error() string { return e.err.Error() }
