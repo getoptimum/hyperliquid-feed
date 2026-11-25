@@ -26,8 +26,9 @@
 {"type":"instrument","channel":1,"symbol":"BTC","instrument_id":0,"leg1":"BTC","leg2":"USDC","price_exponent":-1,"qty_exponent":-5,"tick_size":"0.1","lot_size":"0.00001"}
 ```
 
-**add**: a new resting order. `seq` is the instrument's event sequence number. `flags` is a bit set: 1
-post-only, 2 reduce-only, 4 hidden, 8 stop (triggered), 16 TWAP child.
+**add**: a new resting order. `seq` is the instrument's event sequence number. `side` is `bid` or `ask`
+(`unknown` for a value this client does not know). `flags` is a bit set: 1 post-only, 2 reduce-only, 4
+hidden, 8 stop (triggered), 16 TWAP child.
 
 ```json
 {"type":"add","channel":1,"symbol":"BTC","instrument_id":0,"seq":401273654,"order_id":615944561429,"side":"bid","price":"59299.0","qty":"0.00373","flags":1,"ts":1795589297514000000}

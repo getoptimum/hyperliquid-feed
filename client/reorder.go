@@ -40,10 +40,14 @@ type lineKey struct {
 }
 
 type line struct {
-	port  wire.Port
-	next  uint64
-	held  map[uint64][]byte
-	since time.Time // when the current gap opened
+	port wire.Port
+	next uint64
+	held map[uint64]heldFrame
+}
+
+type heldFrame struct {
+	frame []byte
+	at    time.Time // arrival: a frame waits at most wait from here
 }
 
 func newReorderer(wait time.Duration, emit func(wire.Port, []byte) error, late *atomic.Uint64) *reorderer {
@@ -81,11 +85,11 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 		if err := r.release(l); err != nil {
 			return err
 		}
-		l = &line{port: port, next: h.Seq, held: map[uint64][]byte{}}
+		l = &line{port: port, next: h.Seq, held: map[uint64]heldFrame{}}
 		r.lines[k] = l
 	}
 	if l == nil {
-		l = &line{port: port, next: h.Seq, held: map[uint64][]byte{}}
+		l = &line{port: port, next: h.Seq, held: map[uint64]heldFrame{}}
 		if r.fresh[h.ChannelID] {
 			l.next = 0 // Sequence Numbers restart at 0, so an earlier frame may still come
 		}
@@ -103,10 +107,7 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 			return err
 		}
 	default:
-		if len(l.held) == 0 {
-			l.since = r.now()
-		}
-		l.held[h.Seq] = slices.Clone(frame) // a frame aliases its whole message
+		l.held[h.Seq] = heldFrame{slices.Clone(frame), r.now()} // a frame aliases its whole message
 		if len(l.held) > maxHeld {
 			if err := r.skip(l); err != nil {
 				return err
@@ -120,7 +121,10 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 func (r *reorderer) expire() error {
 	now := r.now()
 	for _, l := range r.lines {
-		for len(l.held) > 0 && now.Sub(l.since) >= r.wait {
+		for len(l.held) > 0 {
+			if _, f := first(l); now.Sub(f.at) < r.wait {
+				break
+			}
 			if err := r.skip(l); err != nil {
 				return err
 			}
@@ -161,9 +165,9 @@ func (r *reorderer) release(l *line) error {
 	}
 	seqs := slices.Sorted(maps.Keys(l.held))
 	held := l.held
-	l.held, l.next = map[uint64][]byte{}, seqs[len(seqs)-1]+1
+	l.held, l.next = map[uint64]heldFrame{}, seqs[len(seqs)-1]+1
 	for _, s := range seqs {
-		if err := r.emit(l.port, held[s]); err != nil {
+		if err := r.emit(l.port, held[s].frame); err != nil {
 			return err
 		}
 	}
@@ -172,9 +176,20 @@ func (r *reorderer) release(l *line) error {
 
 // skip gives up the line's first gap and sends the frames after it.
 func (r *reorderer) skip(l *line) error {
-	l.next = slices.Min(slices.Collect(maps.Keys(l.held)))
-	l.since = r.now()
+	l.next, _ = first(l)
 	return r.drain(l)
+}
+
+// first is the lowest held frame, the one right after the line's gap.
+func first(l *line) (uint64, heldFrame) {
+	var seq uint64
+	var f heldFrame
+	for s, h := range l.held {
+		if f.frame == nil || s < seq {
+			seq, f = s, h
+		}
+	}
+	return seq, f
 }
 
 func (r *reorderer) drain(l *line) error {
@@ -186,10 +201,9 @@ func (r *reorderer) drain(l *line) error {
 		if !ok {
 			break
 		}
-		l.since = r.now() // the next gap, if any, opens now
 		delete(l.held, l.next)
 		l.next++
-		if err := r.emit(l.port, f); err != nil {
+		if err := r.emit(l.port, f.frame); err != nil {
 			return err
 		}
 	}
@@ -200,8 +214,11 @@ func (r *reorderer) drain(l *line) error {
 func (r *reorderer) deadline() (time.Time, bool) {
 	var d time.Time
 	for _, l := range r.lines {
-		if len(l.held) > 0 && (d.IsZero() || l.since.Before(d)) {
-			d = l.since
+		if len(l.held) == 0 {
+			continue
+		}
+		if _, f := first(l); d.IsZero() || f.at.Before(d) {
+			d = f.at
 		}
 	}
 	return d.Add(r.wait), !d.IsZero()

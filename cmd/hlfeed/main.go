@@ -55,6 +55,8 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		return nil, err
 	}
 	switch {
+	case fs.NArg() > 0:
+		return nil, fmt.Errorf("unexpected argument %q (symbols go in -symbols)", fs.Arg(0))
 	case o.metro == "" || o.keyFile == "":
 		return nil, errors.New("-metro and -key-file are required")
 	case o.mode != "events" && o.mode != "book":

@@ -189,6 +189,12 @@ func TestEventsCountsShortMessages(t *testing.T) {
 	}
 }
 
+func TestSide(t *testing.T) {
+	if side(wire.SideBid) != "bid" || side(wire.SideAsk) != "ask" || side(2) != "unknown" {
+		t.Fatal("side misnames a value")
+	}
+}
+
 func TestParseFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{},
@@ -196,6 +202,7 @@ func TestParseFlags(t *testing.T) {
 		{"-metro", "cmh", "-key-file", "k", "-mode", "depth"},
 		{"-metro", "cmh", "-key-file", "k", "-mode", "book", "-feed", "tob"},
 		{"-metro", "cmh", "-key-file", "k", "-depth", "0"},
+		{"-metro", "cmh", "-key-file", "k", "-mode", "book", "BTC"},
 	} {
 		if _, err := parseFlags(args, io.Discard); err == nil {
 			t.Errorf("%q accepted", args)

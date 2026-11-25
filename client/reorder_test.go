@@ -90,9 +90,9 @@ func TestReorder(t *testing.T) {
 			1,
 		},
 		{
-			"second gap waits anew",
+			"every gap past its wait is given up",
 			[]step{{push: mkt(0, 2, 4)}, {advance: 2 * time.Millisecond, push: mkt(5)}},
-			[]string{"0/0:0", "0/0:2"},
+			[]string{"0/0:0", "0/0:2", "0/0:4", "0/0:5"},
 			0,
 		},
 		{"flush", []step{{push: mkt(0, 3, 2), flush: true}}, []string{"0/0:0", "0/0:2", "0/0:3"}, 0},
@@ -138,10 +138,10 @@ func TestReorder(t *testing.T) {
 			0,
 		},
 		{
-			"partly filled gap restarts its wait",
+			"a frame waits at most the wait from its arrival",
 			[]step{{push: mkt(4, 7, 10)}, {advance: 900 * time.Microsecond, push: mkt(5, 6)}, {advance: 200 * time.Microsecond, push: mkt(8)}, {push: mkt(9)}},
-			[]string{"0/0:4", "0/0:5", "0/0:6", "0/0:7", "0/0:8", "0/0:9", "0/0:10"},
-			0,
+			[]string{"0/0:4", "0/0:5", "0/0:6", "0/0:7", "0/0:8", "0/0:10"},
+			1,
 		},
 		{
 			"flush restarts the lines",

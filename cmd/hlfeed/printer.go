@@ -88,10 +88,13 @@ func (p *printer) def(ch uint8, id uint32) (wire.InstrumentDefinition, string, b
 func (p *printer) emit(v any) { _ = p.enc.Encode(v) }
 
 func side(s uint8) string {
-	if s == wire.SideAsk {
+	switch s {
+	case wire.SideBid:
+		return "bid"
+	case wire.SideAsk:
 		return "ask"
 	}
-	return "bid"
+	return "unknown"
 }
 
 func aggressor(s uint8) string {

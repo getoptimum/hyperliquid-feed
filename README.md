@@ -76,9 +76,9 @@ err = client.Subscribe(ctx, client.Options{
 })
 ```
 
-- `client.Subscribe` reconnects with backoff. It returns on a handshake error that retrying cannot fix
-  (`ErrCompressionRequired`, `ErrKeyRejected`, `ErrNotSelected`), on an error from `OnFrame`, or when `ctx`
-  ends. `frame` is only valid during the call. Frames come once each, in Sequence Number order: one that
+- `client.Subscribe` reconnects with backoff. It returns on a handshake or key error that retrying cannot
+  fix (`ErrCompressionRequired`, `ErrKeyRejected`, `ErrNotSelected`, `ErrInvalidKey`), on an error from
+  `OnFrame`, or when `ctx` ends. `frame` is only valid during the call. Frames come once each, in Sequence Number order: one that
   overtook an earlier frame waits up to `ReorderWait` (2 ms) for it.
 - To decode messages yourself, use `wire.ParseFrame` (MBO) or `wire.ParseFrameAs(wire.MagicTOB, frame)`, then
   `wire.NextMessage` and the `wire.Decode*` functions. `wire.Scale` turns a price or quantity into an exact
