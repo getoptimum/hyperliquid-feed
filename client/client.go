@@ -132,8 +132,7 @@ type Options struct {
 	MinBackoff  time.Duration // default 250ms
 	MaxBackoff  time.Duration // default 10s
 	// ReorderWait is how long a frame that overtook an earlier one waits for it; default 2ms,
-	// negative disables reordering and duplicate dropping. The wait is checked as messages arrive,
-	// so a gap is given up at the first message after it.
+	// negative disables reordering and duplicate dropping.
 	ReorderWait time.Duration
 }
 
@@ -201,6 +200,12 @@ type frameError struct{ err error }
 
 func (e frameError) Error() string { return e.err.Error() }
 
+type read struct {
+	typ websocket.MessageType
+	msg []byte
+	err error
+}
+
 func session(ctx context.Context, o *Options) error {
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	c, err := Dial(dctx, o.URL, o.Key)
@@ -210,40 +215,83 @@ func session(ctx context.Context, o *Options) error {
 	}
 	defer func() { _ = c.CloseNow() }()
 	o.Logger.Info("connected", "url", o.URL)
-	r := newReorderer(o.ReorderWait, o.OnFrame, &o.Stats.Late)
-	for {
-		rctx, cancel := context.WithTimeout(ctx, o.IdleTimeout)
-		typ, msg, err := c.Read(rctx)
-		cancel()
-		if err != nil {
-			if ferr := r.flush(); ferr != nil {
-				return frameError{ferr}
+
+	// Reads run on their own goroutine so a held gap can be given up while no message arrives.
+	sctx, stop := context.WithCancel(ctx)
+	defer stop()
+	reads := make(chan read)
+	go func() {
+		for {
+			typ, msg, err := c.Read(sctx)
+			select {
+			case reads <- read{typ, msg, err}:
+			case <-sctx.Done():
+				return
 			}
-			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				return fmt.Errorf("no message for %s", o.IdleTimeout)
+			if err != nil {
+				return
 			}
-			return err
 		}
-		o.Stats.Messages.Add(1)
-		if typ != websocket.MessageBinary {
-			// Messages were skipped, so held gaps will not fill.
-			o.Stats.Notices.Add(1)
-			if ferr := r.flush(); ferr != nil {
-				return frameError{ferr}
+	}()
+
+	r := newReorderer(o.ReorderWait, o.OnFrame, &o.Stats.Late)
+	idle := time.NewTimer(o.IdleTimeout)
+	defer idle.Stop()
+	gap := time.NewTimer(0)
+	gap.Stop()
+	defer gap.Stop()
+	for {
+		var gapC <-chan time.Time
+		if d, ok := r.deadline(); ok {
+			gap.Reset(time.Until(d))
+			gapC = gap.C
+		}
+		var rd read
+		select {
+		case <-gapC:
+			if err := r.expire(); err != nil {
+				return frameError{err}
 			}
 			continue
+		case <-idle.C:
+			rd.err = fmt.Errorf("no message for %s", o.IdleTimeout)
+		case rd = <-reads:
+			idle.Reset(o.IdleTimeout)
 		}
-		var ferr error
-		err = wire.SplitContainer(msg, func(port wire.Port, frame []byte) error {
-			o.Stats.Frames.Add(1)
-			ferr = r.push(port, frame)
-			return ferr
-		})
-		if ferr != nil {
-			return frameError{ferr}
+		if rd.err != nil {
+			if ferr := r.flush(); ferr != nil {
+				return frameError{ferr}
+			}
+			return rd.err
 		}
-		if err != nil {
-			o.Stats.Malformed.Add(1)
+		if err := handle(o, r, rd); err != nil {
+			return err
 		}
 	}
+}
+
+// handle passes one message's frames to the reorderer.
+func handle(o *Options, r *reorderer, rd read) error {
+	o.Stats.Messages.Add(1)
+	if rd.typ != websocket.MessageBinary {
+		// Messages were skipped, so held gaps will not fill.
+		o.Stats.Notices.Add(1)
+		if err := r.flush(); err != nil {
+			return frameError{err}
+		}
+		return nil
+	}
+	var ferr error
+	err := wire.SplitContainer(rd.msg, func(port wire.Port, frame []byte) error {
+		o.Stats.Frames.Add(1)
+		ferr = r.push(port, frame)
+		return ferr
+	})
+	if ferr != nil {
+		return frameError{ferr}
+	}
+	if err != nil {
+		o.Stats.Malformed.Add(1)
+	}
+	return nil
 }

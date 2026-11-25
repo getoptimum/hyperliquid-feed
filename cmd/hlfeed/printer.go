@@ -50,6 +50,9 @@ func (p *printer) frame(port wire.Port, frame []byte) {
 		}
 		return
 	}
+	if port == wire.PortSnapshot {
+		return // snapshots are for book mode
+	}
 	h, body, err := wire.ParseFrameAs(p.magic, frame)
 	if err != nil {
 		p.malformed++
@@ -62,7 +65,7 @@ func (p *printer) frame(port wire.Port, frame []byte) {
 			return
 		}
 		body = rest
-		if port != wire.PortSnapshot && typ != 0 {
+		if typ != 0 {
 			p.event(h.ChannelID, typ, msg)
 		}
 	}

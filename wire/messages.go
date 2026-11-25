@@ -9,14 +9,17 @@ type Message interface {
 }
 
 func check(b []byte, typ uint8, n int) error {
+	if len(b) >= MsgHeaderLen {
+		if b[0] != typ {
+			return ErrWrongType
+		}
+		// NextMessage cuts a message at its Message Length, so a short one also looks truncated.
+		if int(b[1]) < n {
+			return ErrMessageLength
+		}
+	}
 	if len(b) < n {
 		return ErrMessageTruncated
-	}
-	if b[0] != typ {
-		return ErrWrongType
-	}
-	if int(b[1]) < n {
-		return ErrMessageLength
 	}
 	return nil
 }

@@ -30,7 +30,7 @@ type reorderer struct {
 	resets  map[uint8]uint8        // Reset Count per channel
 	retired map[[2]uint8]time.Time // (channel, Reset Count) replaced, and when
 	lines   map[lineKey]*line
-	pending int // lines holding frames
+	fresh   map[uint8]bool // channels whose session began here, so every line starts at 0
 }
 
 type lineKey struct {
@@ -49,6 +49,7 @@ func newReorderer(wait time.Duration, emit func(wire.Port, []byte) error, late *
 	return &reorderer{
 		wait: wait, emit: emit, late: late, now: time.Now,
 		resets: map[uint8]uint8{}, retired: map[[2]uint8]time.Time{}, lines: map[lineKey]*line{},
+		fresh: map[uint8]bool{},
 	}
 }
 
@@ -69,6 +70,7 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 			return err
 		}
 		r.retired[[2]uint8{h.ChannelID, reset}] = r.now()
+		r.fresh[h.ChannelID] = true
 	}
 	r.resets[h.ChannelID] = h.ResetCount
 	k := lineKey{h.ChannelID, port}
@@ -77,10 +79,14 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 		if err := r.release(l); err != nil {
 			return err
 		}
-		l = nil
+		l = &line{port: port, next: h.Seq, held: map[uint64][]byte{}}
+		r.lines[k] = l
 	}
 	if l == nil {
 		l = &line{port: port, next: h.Seq, held: map[uint64][]byte{}}
+		if r.fresh[h.ChannelID] {
+			l.next = 0 // Sequence Numbers restart at 0, so an earlier frame may still come
+		}
 		r.lines[k] = l
 	}
 	switch {
@@ -97,9 +103,8 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 	default:
 		if len(l.held) == 0 {
 			l.since = r.now()
-			r.pending++
 		}
-		l.held[h.Seq] = frame
+		l.held[h.Seq] = slices.Clone(frame) // a frame aliases its whole message
 		if len(l.held) > maxHeld {
 			if err := r.skip(l); err != nil {
 				return err
@@ -109,12 +114,8 @@ func (r *reorderer) push(port wire.Port, frame []byte) error {
 	return r.expire()
 }
 
-// expire gives up gaps older than wait. It runs on arrival, so a gap ends at the first message
-// after wait.
+// expire gives up gaps older than wait.
 func (r *reorderer) expire() error {
-	if r.pending == 0 {
-		return nil
-	}
 	now := r.now()
 	for _, l := range r.lines {
 		for len(l.held) > 0 && now.Sub(l.since) >= r.wait {
@@ -135,6 +136,7 @@ func (r *reorderer) flush() error {
 		}
 		delete(r.lines, k)
 	}
+	clear(r.fresh)
 	return nil
 }
 
@@ -158,7 +160,6 @@ func (r *reorderer) release(l *line) error {
 	seqs := slices.Sorted(maps.Keys(l.held))
 	held := l.held
 	l.held, l.next = map[uint64][]byte{}, seqs[len(seqs)-1]+1
-	r.pending--
 	for _, s := range seqs {
 		if err := r.emit(l.port, held[s]); err != nil {
 			return err
@@ -190,10 +191,18 @@ func (r *reorderer) drain(l *line) error {
 			return err
 		}
 	}
-	if len(l.held) == 0 {
-		r.pending--
-	}
 	return nil
+}
+
+// deadline is when the oldest open gap is due to be given up.
+func (r *reorderer) deadline() (time.Time, bool) {
+	var d time.Time
+	for _, l := range r.lines {
+		if len(l.held) > 0 && (d.IsZero() || l.since.Before(d)) {
+			d = l.since
+		}
+	}
+	return d.Add(r.wait), !d.IsZero()
 }
 
 // header reads the frame header of either feed.

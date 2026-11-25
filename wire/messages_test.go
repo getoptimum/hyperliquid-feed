@@ -191,6 +191,10 @@ func TestDecodeErrors(t *testing.T) {
 	if _, err := wire.DecodeOrderAdd(bad); !errors.Is(err, wire.ErrMessageLength) {
 		t.Errorf("declared too short: %v", err)
 	}
+	// As NextMessage returns it: cut at its declared length.
+	if _, err := wire.DecodeOrderAdd(bad[:20]); !errors.Is(err, wire.ErrMessageLength) {
+		t.Errorf("declared too short, cut there: %v", err)
+	}
 	if m, err := wire.Decode([]byte{0x05, 4, 0, 0}); m != nil || err != nil {
 		t.Errorf("reserved 0x05 should decode as unknown: %v %v", m, err)
 	}

@@ -139,6 +139,12 @@ func TestReorder(t *testing.T) {
 			0,
 		},
 		{
+			"a new session's first frames can be overtaken",
+			[]step{{push: []pushed{{wire.PortMktdata, at(0, 9)}, {wire.PortMktdata, at(1, 1)}, {wire.PortSnapshot, at(1, 1)}, {wire.PortMktdata, at(1, 0)}}}},
+			[]string{"0/0:9", "0/1:0", "0/1:1"},
+			0,
+		},
+		{
 			"renumbered stream restarts the line",
 			[]step{{push: mkt(far, 0, 1)}},
 			[]string{fmt.Sprintf("0/0:%d", far), "0/0:0", "0/0:1"},
@@ -169,8 +175,8 @@ func TestReorderCap(t *testing.T) {
 	for s := uint64(2); s <= maxHeld+2; s++ {
 		pushAll(t, r, mkt(s))
 	}
-	if len(*got) != maxHeld+2 || r.pending != 0 {
-		t.Fatalf("%d frames out, %d lines pending; want %d, 0", len(*got), r.pending, maxHeld+2)
+	if _, held := r.deadline(); len(*got) != maxHeld+2 || held {
+		t.Fatalf("%d frames out, held %v; want %d, false", len(*got), held, maxHeld+2)
 	}
 }
 
@@ -253,5 +259,20 @@ func TestSubscribeNoticeReleasesHeld(t *testing.T) {
 	}
 	if st.Notices.Load() != 1 || st.Malformed.Load() != 0 {
 		t.Fatalf("notices %d, malformed %d; want 1, 0", st.Notices.Load(), st.Malformed.Load())
+	}
+}
+
+// TestSubscribeGivesUpGapWithoutTraffic: a lost frame must not hold the next one until another message.
+func TestSubscribeGivesUpGapWithoutTraffic(t *testing.T) {
+	msg := func(f []byte) []byte { return wiretest.AppendContainer(nil, wire.PortMktdata, f) }
+	s := &server{deflate: true, echo: "bearer." + testKey, payload: [][]byte{msg(at(0, 0)), msg(at(0, 2))}}
+	var st Stats
+	start := time.Now()
+	got, err := collect(t, s.start(t), 2, &st)
+	if !errors.Is(err, errStop) || !bytes.Equal(got[1], at(0, 2)) {
+		t.Fatalf("Subscribe = %v, %d frames", err, len(got))
+	}
+	if d := time.Since(start); d > 500*time.Millisecond || st.Reconnects.Load() != 0 {
+		t.Fatalf("held frame released after %s and %d reconnects; want the 2ms wait", d, st.Reconnects.Load())
 	}
 }
