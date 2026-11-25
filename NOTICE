@@ -1,0 +1,16 @@
+hyperliquid-feed
+Copyright 2026 Optimum
+
+This product includes material from the following Apache License 2.0 projects by Malbec Labs.
+Neither project ships a NOTICE file.
+
+- malbeclabs/edge-feed-spec (https://github.com/malbeclabs/edge-feed-spec)
+  The message layouts in wire/ and internal/wiretest/, the book-building rules in book/, and
+  docs/wire-format.md are transcribed from market-by-order/spec.md v3.4.0 and top-of-book/spec.md,
+  and modified (renamed, reworded, reduced to what this feed uses).
+
+- malbeclabs/edge-multicast-ref (https://github.com/malbeclabs/edge-multicast-ref)
+  testdata/golden/*.bin and manifest.json are copied unmodified from testdata/golden.
+
+These files are licensed under the Apache License, Version 2.0 (LICENSES/Apache-2.0.txt) for the
+upstream material, and under the MIT License (LICENSE) for Optimum's changes.

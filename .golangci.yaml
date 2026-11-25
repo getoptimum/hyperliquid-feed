@@ -1,0 +1,134 @@
+version: "2"
+
+run:
+  tests: true
+  allow-parallel-runners: true
+
+linters:
+  default: none
+  enable:
+    - govet
+    - staticcheck
+    - errcheck
+    - ineffassign
+    - unused
+    - copyloopvar
+    - errorlint
+    - modernize
+    - bodyclose
+    - noctx
+    - revive
+    - misspell
+    - unconvert
+    - nakedret
+    - goconst
+    - gocritic
+    - dupl
+    - funlen
+    - dogsled
+    - whitespace
+    - thelper
+    - gosec
+    - prealloc
+    - nilerr
+    - depguard
+    - nolintlint
+
+  settings:
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+    depguard:
+      rules:
+        main:
+          list-mode: lax
+          files:
+            - '**/*.go'
+          deny:
+            - pkg: github.com/sirupsen/logrus
+              desc: "not allowed, use log/slog"
+            - pkg: github.com/pkg/errors
+              desc: "deprecated, use the stdlib errors package"
+    dogsled:
+      max-blank-identifiers: 4
+    dupl:
+      threshold: 200
+    funlen:
+      lines: 150
+      statements: 100
+    goconst:
+      min-len: 2
+      min-occurrences: 6
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - performance
+        - style
+      disabled-checks:
+        - ifElseChain
+        - appendAssign
+        - wrapperFunc
+        - octalLiteral
+        - whyNoLint
+        - hugeParam
+    gosec:
+      excludes:
+        - G104
+      confidence: medium
+    misspell:
+      locale: US
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+    revive:
+      enable-default-rules: true
+      rules:
+        - name: var-naming
+          disabled: true
+        - name: exported
+          disabled: true
+
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - linters: [dupl, gosec, goconst, funlen, prealloc]
+        path: _test\.go
+      # CLIs: file paths and logged values come from the user's own flags.
+      - linters: [gosec]
+        path: ^cmd/
+        text: "G(304|703|706):"
+      # The wire format is u8/u16 lengths of values bounded by MaxFrameLen and MaxMsgCount.
+      - linters: [gosec]
+        path: ^(wire|internal/wiretest)/
+        text: "G115:"
+      # coder/websocket documents that the caller never closes the Dial response body.
+      - linters: [bodyclose]
+        source: websocket\.Dial\(
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+formatters:
+  enable:
+    - gci
+    - gofumpt
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/getoptimum)
+      custom-order: true
+    gofumpt:
+      module-path: github.com/getoptimum/hyperliquid-feed
+      extra:
+        group-params: true
