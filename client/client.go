@@ -33,12 +33,12 @@ var (
 	ErrInvalidKey          = errors.New("client: key is empty or holds a character a key cannot contain")
 )
 
-// Endpoint returns the feed URL for a metro (nrt, iad, cmh or lhr) and a feed (mbo or tob).
+// Endpoint returns the feed URL for a metro (nrt, iad or cmh) and a feed (mbo or tob).
 func Endpoint(metro, feed string) (string, error) {
 	switch metro {
 	case "nrt", "iad", "cmh", "lhr":
 	default:
-		return "", fmt.Errorf("client: unknown metro %q, want nrt, iad, cmh or lhr", metro)
+		return "", fmt.Errorf("client: unknown metro %q, want nrt, iad or cmh", metro)
 	}
 	switch feed {
 	case "mbo", "tob":
