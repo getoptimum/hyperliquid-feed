@@ -36,8 +36,8 @@ and top-of-book (`hl-tob`) feeds.
 
 ### `client` package
 
-- `Endpoint(metro, feed)` builds a feed URL. `ReadKeyFile(path)` reads a key from a file, so it never appears in
-  shell history or the process list.
+- `Endpoint(metro, feed)` builds a feed URL. `ReadKeyFile(path)` reads a key from a file, so it need not be passed
+  on the command line.
 - `Dial` authenticates with the WebSocket subprotocol `bearer.<key>` and checks that the server echoes it. It
   always offers permessage-deflate with no context takeover, which the feeds require.
 - `Subscribe` delivers each frame to `OnFrame` with its port, and reconnects with exponential backoff (`MinBackoff`
@@ -45,7 +45,7 @@ and top-of-book (`hl-tob`) feeds.
   timeout do not reset the backoff.
 - Reconnects after `IdleTimeout` (default 5s) without a message. The timer restarts after `OnFrame` returns, so a
   slow consumer is not mistaken for a silent connection.
-- Frames reach `OnFrame` once each, in Sequence Number order per channel and port:
+- Frames reach `OnFrame` at most once each, in Sequence Number order per channel and port:
   - A frame that overtook an earlier one waits up to `ReorderWait` (default 2ms) from its own arrival. Reads run on
     their own goroutine, so a gap is given up on time even when no further message arrives.
   - Duplicates, frames from a gap that was given up, and frames of an earlier session are dropped and counted in
