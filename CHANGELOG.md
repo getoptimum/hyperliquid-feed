@@ -70,8 +70,8 @@ and top-of-book (`hl-tob`) feeds.
 - A decoder for every message type the feeds send: order add, cancel and execute, trade, liquidation, quote,
   heartbeat, batch boundary, instrument definition, instrument reset, manifest summary, snapshot begin, order and
   end, and end of session. `Decode` picks the right one.
-- `Scale` turns a price or quantity into an exact decimal string using the instrument's exponent, without
-  overflow at any exponent.
+- `Scale` turns a price or quantity into an exact decimal string using the instrument's exponent, for every
+  exponent from -128 to 127.
 - `Straggler` tells a late frame of an earlier session from the start of a new one by its Send Timestamp, with no
   clock needed.
 - A message shorter than its type's layout reports `ErrMessageLength`.
