@@ -40,7 +40,7 @@ and top-of-book (`hl-tob`) feeds.
   on the command line.
 - `Dial` authenticates with the WebSocket subprotocol `bearer.<key>` and checks that the server echoes it. It
   always offers permessage-deflate with no context takeover, which the feeds require.
-- `Subscribe` delivers each frame to `OnFrame` with its port, and reconnects with exponential backoff (`MinBackoff`
+- `Subscribe` passes frames to `OnFrame` with their port, and reconnects with exponential backoff (`MinBackoff`
   250ms, `MaxBackoff` 10s). A connection counts as stable from when it connected, so dials that hang until their
   timeout do not reset the backoff.
 - Reconnects after `IdleTimeout` (default 5s) without a message. The timer restarts after `OnFrame` returns, so a
