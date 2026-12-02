@@ -7,19 +7,28 @@ import (
 	"flag"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
+
+	"github.com/getoptimum/hyperliquid-feed/client"
 	"github.com/getoptimum/hyperliquid-feed/internal/wiretest"
 	"github.com/getoptimum/hyperliquid-feed/wire"
 )
 
 // harness feeds frames built with the test encoder to a printer and collects its JSON lines.
 type harness struct {
-	t   *testing.T
-	p   *printer
-	out bytes.Buffer
-	w   [wire.NumPorts]*wiretest.FrameWriter
+	t     *testing.T
+	p     *printer
+	out   bytes.Buffer
+	w     [wire.NumPorts]*wiretest.FrameWriter
+	magic uint16
 }
 
 func newHarness(t *testing.T, args ...string) *harness {
@@ -28,19 +37,20 @@ func newHarness(t *testing.T, args ...string) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t}
+	h := &harness{t: t, magic: wire.MagicMBO}
+	if client.IsTOB(o.feeds[0]) {
+		h.magic = wire.MagicTOB
+	}
 	h.p = newPrinter(o, &h.out, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for p := range h.w {
 		h.w[p] = wiretest.NewFrameWriter(1, wire.Port(p))
-		if o.feed == "tob" {
-			h.w[p].Magic = wire.MagicTOB
-		}
+		h.w[p].Magic = h.magic
 	}
 	return h
 }
 
 func (h *harness) send(port wire.Port, msgs ...wire.Message) {
-	h.p.frame(port, h.w[port].Frame(msgs...))
+	h.p.frame(h.magic, port, h.w[port].Frame(msgs...))
 }
 
 func (h *harness) want(lines ...string) {
@@ -90,7 +100,7 @@ func TestEventsMBO(t *testing.T) {
 		`{"type":"reset","channel":1,"symbol":"BTC","instrument_id":0,"reason":1,"ts":14}`,
 		`{"type":"block","channel":1,"block":42,"ts":15}`,
 	)
-	h.p.frame(wire.PortMktdata, []byte("junk"))
+	h.p.frame(h.magic, wire.PortMktdata, []byte("junk"))
 	if h.p.malformed != 1 {
 		t.Fatalf("malformed %d", h.p.malformed)
 	}
@@ -107,7 +117,14 @@ func TestEventsSymbolFilter(t *testing.T) {
 }
 
 func TestEventsTOB(t *testing.T) {
-	h := newHarness(t, "-feed", "tob")
+	for _, feed := range []string{"tob", "tob-xyz"} {
+		t.Run(feed, func(t *testing.T) { testEventsTOB(t, feed) })
+	}
+}
+
+func testEventsTOB(t *testing.T, feed string) {
+	t.Helper()
+	h := newHarness(t, "-feed", feed)
 	h.send(wire.PortRefdata, btc(0, "BTC"))
 	h.out.Reset()
 	h.send(wire.PortMktdata, wire.Quote{
@@ -115,7 +132,7 @@ func TestEventsTOB(t *testing.T) {
 		BidPrice: 970000, BidQuantity: 200000, BidSourceCount: 3,
 	})
 	h.want(`{"type":"quote","channel":1,"symbol":"BTC","instrument_id":0,"bid":{"price":"97000.0","qty":"2.00000","orders":3},"ask":null,"ts":9}`)
-	h.p.frame(wire.PortMktdata, wiretest.NewFrameWriter(1, wire.PortMktdata).Frame(wire.Heartbeat{})) // an MBO frame
+	h.p.frame(h.magic, wire.PortMktdata, wiretest.NewFrameWriter(1, wire.PortMktdata).Frame(wire.Heartbeat{})) // an MBO frame
 	if h.p.malformed != 1 {
 		t.Fatalf("malformed %d", h.p.malformed)
 	}
@@ -204,11 +221,138 @@ func TestParseFlags(t *testing.T) {
 		{"-metro", "cmh"},
 		{"-metro", "cmh", "-key-file", "k", "-mode", "depth"},
 		{"-metro", "cmh", "-key-file", "k", "-mode", "book", "-feed", "tob"},
+		{"-metro", "cmh", "-key-file", "k", "-mode", "book", "-feed", "tob-xyz"},
+		{"-metro", "cmh", "-key-file", "k", "-mode", "book", "-feed", "mbo,tob"},
+		{"-metro", "cmh", "-key-file", "k", "-feed", "mbo,mbo"},
+		{"-metro", "cmh", "-key-file", "k", "-feed", "mbo,"},
 		{"-metro", "cmh", "-key-file", "k", "-depth", "0"},
 		{"-metro", "cmh", "-key-file", "k", "-mode", "book", "BTC"},
 	} {
 		if _, err := parseFlags(args, io.Discard); err == nil {
 			t.Errorf("%q accepted", args)
 		}
+	}
+	o, err := parseFlags([]string{"-metro", "cmh", "-key-file", "k", "-mode", "book", "-feed", "mbo, mbo-xyz"}, io.Discard)
+	if err != nil || !slices.Equal(o.feeds, []string{"mbo", "mbo-xyz"}) {
+		t.Fatalf("parseFlags = %v, %v", o, err)
+	}
+	if err := run(context.Background(), []string{"-metro", "cmh", "-key-file", "k", "-feed", "mbo,l2"}, io.Discard, io.Discard); err == nil ||
+		!strings.Contains(err.Error(), `"l2"`) {
+		t.Fatalf("run with an unknown feed = %v", err)
+	}
+}
+
+// syncBuffer lets the test read what hlfeed printed while it still runs.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) lines() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Split(strings.TrimSpace(s.b.String()), "\n")
+}
+
+// feedServer accepts the key "k" and sends each frame in its own message, or refuses with status.
+func feedServer(t *testing.T, status int, frames ...[]byte) string {
+	t.Helper()
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status != 0 {
+			http.Error(w, "refused", status)
+			return
+		}
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			Subprotocols: []string{"bearer.k"}, CompressionMode: websocket.CompressionNoContextTakeover,
+		})
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		for _, f := range frames {
+			port := wire.Port(f[len(f)-1])
+			if c.Write(r.Context(), websocket.MessageBinary, wiretest.AppendContainer(nil, port, f[:len(f)-1])) != nil {
+				return
+			}
+		}
+		_, _, _ = c.Read(r.Context()) // until the client goes
+	}))
+	t.Cleanup(hs.Close)
+	return "ws" + strings.TrimPrefix(hs.URL, "http")
+}
+
+// on tags a frame with its port for feedServer.
+func on(port wire.Port, f []byte) []byte { return append(f, byte(port)) }
+
+// hl-mbo still carries channel 2 when hl-mbo-xyz starts, so channel 2 arrives twice; hl-tob-xyz
+// numbers its own frames. Each line must print once, from feeds served on three goroutines.
+func TestStreamMergesFeeds(t *testing.T) {
+	o, err := parseFlags([]string{"-metro", "cmh", "-key-file", "k", "-feed", "mbo,mbo-xyz,tob-xyz"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref1, mkt1 := wiretest.NewFrameWriter(1, wire.PortRefdata), wiretest.NewFrameWriter(1, wire.PortMktdata)
+	ref2, mkt2 := wiretest.NewFrameWriter(2, wire.PortRefdata), wiretest.NewFrameWriter(2, wire.PortMktdata)
+	tobRef, tobMkt := wiretest.NewFrameWriter(2, wire.PortRefdata), wiretest.NewFrameWriter(2, wire.PortMktdata)
+	tobRef.Magic, tobMkt.Magic = wire.MagicTOB, wire.MagicTOB
+	tsla := btc(3, "xyz:TSLA")
+	xyz := [][]byte{
+		on(wire.PortRefdata, ref2.Frame(tsla)),
+		on(wire.PortMktdata, mkt2.Frame(wire.Trade{InstrumentID: 3, TradeID: 1, TradePrice: 4000, TradeQuantity: 1})),
+	}
+	urls := []string{
+		feedServer(t, 0, append([][]byte{
+			on(wire.PortRefdata, ref1.Frame(btc(0, "BTC"))),
+			on(wire.PortMktdata, mkt1.Frame(wire.Trade{InstrumentID: 0, TradeID: 2, TradePrice: 970000, TradeQuantity: 1})),
+		}, xyz...)...),
+		feedServer(t, 0, xyz...),
+		feedServer(t, 0,
+			on(wire.PortRefdata, tobRef.Frame(tsla)),
+			on(wire.PortMktdata, tobMkt.Frame(wire.Quote{InstrumentID: 3, UpdateFlags: wire.QuoteBidUpdated | wire.QuoteAskGone, BidPrice: 3999, BidQuantity: 1}))),
+	}
+	want := []string{
+		`{"type":"instrument","channel":1,"symbol":"BTC","instrument_id":0,"leg1":"BTC","leg2":"USDC","price_exponent":-1,"qty_exponent":-5,"tick_size":"0.1","lot_size":"0.00001"}`,
+		`{"type":"instrument","channel":2,"symbol":"xyz:TSLA","instrument_id":3,"leg1":"xyz:TSLA","leg2":"USDC","price_exponent":-1,"qty_exponent":-5,"tick_size":"0.1","lot_size":"0.00001"}`,
+		`{"type":"quote","channel":2,"symbol":"xyz:TSLA","instrument_id":3,"bid":{"price":"399.9","qty":"0.00001","orders":0},"ask":null,"ts":0}`,
+		`{"type":"trade","channel":1,"symbol":"BTC","instrument_id":0,"trade_id":2,"price":"97000.0","qty":"0.00001","aggressor":"unknown","ts":0}`,
+		`{"type":"trade","channel":2,"symbol":"xyz:TSLA","instrument_id":3,"trade_id":1,"price":"400.0","qty":"0.00001","aggressor":"unknown","ts":0}`,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var out syncBuffer
+	done := make(chan error)
+	go func() { done <- stream(ctx, o, urls, "k", &out, io.Discard) }()
+	for len(out.lines()) < len(want) && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // time for a duplicate line to show up
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("stream = %v", err)
+	}
+	got := out.lines()
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("printed\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestStreamNamesRefusedFeed(t *testing.T) {
+	o, err := parseFlags([]string{"-metro", "cmh", "-key-file", "k", "-feed", "mbo,mbo-xyz"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	refused := feedServer(t, http.StatusUnauthorized)
+	err = stream(ctx, o, []string{feedServer(t, 0), refused}, "k", io.Discard, io.Discard)
+	if !errors.Is(err, client.ErrKeyRejected) || !failed(err) || !strings.HasPrefix(err.Error(), "feed mbo-xyz ("+refused+"): ") {
+		t.Fatalf("stream = %v, want ErrKeyRejected naming mbo-xyz", err)
 	}
 }

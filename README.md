@@ -2,10 +2,19 @@
 
 Client library and command-line tool for Optimum's Hyperliquid market data feeds.
 
-| Feed | What you get |
-|---|---|
-| **Market by order** (`hl-mbo`) | every order add, cancel and execution on Hyperliquid perpetuals and trade.xyz perpetuals, trades, and periodic book snapshots, so you can rebuild full order-level books |
-| **Top of book** (`hl-tob`) | the best bid and offer of every instrument after each block, and trades |
+| Feed | Instruments | What you get |
+|---|---|---|
+| **Market by order** (`hl-mbo`) | Hyperliquid perpetuals (channel 1) | every order add, cancel and execution, trades, and periodic book snapshots, so you can rebuild full order-level books |
+| **Market by order** (`hl-mbo-xyz`) | trade.xyz perpetuals (channel 2) | the same, for trade.xyz |
+| **Top of book** (`hl-tob`) | Hyperliquid perpetuals (channel 1) | the best bid and offer of every instrument after each block, and trades |
+| **Top of book** (`hl-tob-xyz`) | trade.xyz perpetuals (channel 2) | the same, for trade.xyz |
+
+**trade.xyz is moving to its own feeds.** Until now `hl-mbo` and `hl-tob` carried both channels. They keep
+carrying channel 2 until the publisher stops sending it there, then carry channel 1 only; subscribe to
+`hl-mbo-xyz` or `hl-tob-xyz` for trade.xyz. Frames, magics, channel IDs and Sequence Numbers are the same on
+the new feeds. While both carry channel 2, a client subscribed to `hl-mbo` and `hl-mbo-xyz` receives each
+channel 2 frame twice; drop the second copy by (channel, port, Sequence Number), as `hlfeed` and
+`client.SubscribeAll` do.
 
 Three ways to consume them:
 
@@ -15,7 +24,9 @@ Three ways to consume them:
 
 ## Getting a key
 
-Ask your Optimum contact for a feed key. Keep it in a file only you can read:
+Ask your Optimum contact for a feed key. One key can be enabled for several feeds. A key may be limited to a
+region: Americas (metros `cmh` and `iad`), Tokyo (`nrt`), or Global (every metro). Keep it in a file only you
+can read:
 
 ```bash
 install -m 600 /dev/null ~/.config/hlfeed.key
@@ -26,13 +37,18 @@ The tools here take the key by file path only, so it never appears in your shell
 
 ## Endpoints
 
-| Metro | MBO | TOB |
-|---|---|---|
-| Tokyo (`nrt`) | `wss://turbo-nrt.getoptimum.io/hl-mbo` | `wss://turbo-nrt.getoptimum.io/hl-tob` |
-| Washington, D.C. (`iad`) | `wss://turbo-iad.getoptimum.io/hl-mbo` | `wss://turbo-iad.getoptimum.io/hl-tob` |
-| Columbus, Ohio (`cmh`) | `wss://turbo-cmh.getoptimum.io/hl-mbo` | `wss://turbo-cmh.getoptimum.io/hl-tob` |
+Every feed is at `wss://turbo-<metro>.getoptimum.io/<feed>`, for example
+`wss://turbo-cmh.getoptimum.io/hl-mbo-xyz`.
 
-Use the metro closest to you. The key is sent as the websocket subprotocol `bearer.<key>`.
+| Metro | Region | Feeds |
+|---|---|---|
+| Tokyo (`nrt`) | Tokyo | `hl-mbo`, `hl-tob`, `hl-mbo-xyz`, `hl-tob-xyz` |
+| Washington, D.C. (`iad`) | Americas | `hl-mbo`, `hl-tob`, `hl-mbo-xyz`, `hl-tob-xyz` |
+| Columbus, Ohio (`cmh`) | Americas | `hl-mbo`, `hl-tob`, `hl-mbo-xyz`, `hl-tob-xyz` |
+
+Use the metro closest to you that your key's region covers. A London metro (`lhr`) also exists; it accepts
+London-region keys only and is not generally available. The key is sent as the websocket subprotocol
+`bearer.<key>`.
 
 **Compression.** The feeds send every message compressed with permessage-deflate (no context takeover). A
 client must offer it; one that does not is refused with HTTP 400. This client always offers it.
@@ -52,7 +68,15 @@ hlfeed -feed mbo -metro cmh -key-file ~/.config/hlfeed.key -mode book -symbols B
 
 # Best bid and offer
 hlfeed -feed tob -metro cmh -key-file ~/.config/hlfeed.key
+
+# Hyperliquid and trade.xyz books in one stream, with one key
+hlfeed -feed mbo,mbo-xyz -metro cmh -key-file ~/.config/hlfeed.key -mode book -symbols BTC,xyz:TSLA
 ```
+
+`-feed` takes a comma-separated list. Each feed gets its own connection with the same key and metro, and all
+of them print to one stream (`channel` tells Hyperliquid from trade.xyz). `-mode book` takes MBO feeds only.
+Listing an MBO and a TOB feed of the same channel prints each trade once per feed. If a feed refuses the key,
+`hlfeed` stops and names that feed.
 
 Instruments appear once their definitions arrive (up to 30 s after connecting), and books once their first
 snapshot arrives (up to about 15 s). [docs/json.md](docs/json.md) describes every line.
@@ -76,6 +100,9 @@ err = client.Subscribe(ctx, client.Options{
 })
 ```
 
+- `client.SubscribeAll(ctx, opts...)` runs one `Subscribe` per feed, never calls their `OnFrame`s at the
+  same time (so they can share one `book.Books` without a lock), drops a frame another feed already delivered,
+  and on a feed's error stops the rest and returns a `*client.FeedError` naming that feed's URL.
 - `client.Subscribe` reconnects with backoff. It returns on a handshake or key error that retrying cannot
   fix (`ErrCompressionRequired`, `ErrKeyRejected`, `ErrNotSelected`, `ErrInvalidKey`), on an error from
   `OnFrame`, or when `ctx` ends. `frame` is only valid during the call. Frames come once each, in Sequence Number order: one that
@@ -92,7 +119,7 @@ err = client.Subscribe(ctx, client.Options{
 | Symptom | Cause |
 |---|---|
 | HTTP 400 at connect, `ErrCompressionRequired` | the client did not offer permessage-deflate |
-| HTTP 401 or 403, `ErrKeyRejected` | the key is missing, mistyped or not enabled for this feed |
+| HTTP 401 or 403, `ErrKeyRejected` | the key is missing, mistyped, not enabled for this feed, or not valid in this metro's region (Americas: `cmh`, `iad`; Tokyo: `nrt`). The server answers all of these alike; try a metro in your key's region |
 | `ErrNotSelected` | something between you and the server (a proxy) stripped the subprotocol |
 | `no message for 5s`, then a reconnect | the network path stalled; the feed sends something at least every second |
 | `status` `resync` lines in book mode | data was lost; the book is rebuilt from the next snapshot |

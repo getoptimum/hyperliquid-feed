@@ -2,6 +2,40 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the API.
 
+## 0.2.0 (unreleased)
+
+### Feeds
+
+- New feeds `hl-mbo-xyz` and `hl-tob-xyz` carry trade.xyz perpetuals (channel 2), at
+  `wss://turbo-<metro>.getoptimum.io/hl-mbo-xyz` and `/hl-tob-xyz`. Frames, magics, channel IDs and Sequence
+  Numbers are unchanged.
+- `hl-mbo` and `hl-tob` keep carrying channel 2 until the publisher stops sending it there, then carry
+  Hyperliquid perpetuals (channel 1) only. Subscribe to the `-xyz` feeds for trade.xyz.
+- Keys can be limited to a region: Americas (`cmh`, `iad`), Tokyo (`nrt`) or Global. A key used outside its
+  region is refused with the same HTTP 401 as an unknown key. `lhr` accepts London-region keys only and is not
+  generally available.
+
+### `hlfeed` CLI
+
+- `-feed` accepts `mbo-xyz` and `tob-xyz`, and a comma-separated list such as `mbo,mbo-xyz`. Each feed gets its
+  own connection with the same key and metro, and all of them print to one stream; a frame that two feeds both
+  carry prints once.
+- `-mode book` works with `mbo-xyz`, and with any list of MBO feeds.
+- The frame magic follows the feed's kind, so `tob-xyz` is decoded as top of book.
+- When a feed refuses the key, `hlfeed` exits naming that feed, e.g. `feed mbo-xyz (wss://...): ...`.
+- The logs end with one `stopped` line per feed, which adds `duplicate_frames`, and a `printed` line with
+  `malformed_frames`.
+
+### `client` package
+
+- `Endpoint` accepts `mbo-xyz` and `tob-xyz`. `IsTOB(feed)` reports whether a feed sends TOB frames.
+- `SubscribeAll(ctx, opts...)` runs one `Subscribe` per feed. Their `OnFrame`s never run at the same time, a
+  frame another feed already delivered (same magic, channel, port and Sequence Number, within a session) is
+  dropped and counted in the new `Stats.Duplicates`, and the first feed to fail stops the rest and is
+  returned as a `*FeedError` holding its URL.
+- `ErrKeyRejected` now says the key may also be invalid in this metro's region. `Dial` adds which region the
+  metro is in and where a key of another region works; `errors.Is(err, ErrKeyRejected)` still holds.
+
 ## 0.1.1 (2026-12-01)
 
 ### Licensing

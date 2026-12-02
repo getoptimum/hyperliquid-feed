@@ -22,7 +22,6 @@ type printer struct {
 	o         *options
 	enc       *json.Encoder
 	log       *slog.Logger
-	magic     uint16
 	defs      map[instKey]wire.InstrumentDefinition
 	books     *book.Books
 	changed   map[instKey]bool
@@ -32,10 +31,7 @@ type printer struct {
 }
 
 func newPrinter(o *options, w io.Writer, log *slog.Logger) *printer {
-	p := &printer{o: o, enc: json.NewEncoder(w), log: log, magic: wire.MagicMBO, defs: map[instKey]wire.InstrumentDefinition{}}
-	if o.feed == "tob" {
-		p.magic = wire.MagicTOB
-	}
+	p := &printer{o: o, enc: json.NewEncoder(w), log: log, defs: map[instKey]wire.InstrumentDefinition{}}
 	if o.mode == "book" {
 		p.books = book.New(bookListener{p})
 		p.changed, p.unnamed = map[instKey]bool{}, map[instKey]bool{}
@@ -43,7 +39,8 @@ func newPrinter(o *options, w io.Writer, log *slog.Logger) *printer {
 	return p
 }
 
-func (p *printer) frame(port wire.Port, frame []byte) {
+// frame prints one frame of a feed whose frames open with magic.
+func (p *printer) frame(magic uint16, port wire.Port, frame []byte) {
 	if p.books != nil {
 		if p.books.Frame(port, frame) != nil {
 			p.malformed++
@@ -53,7 +50,7 @@ func (p *printer) frame(port wire.Port, frame []byte) {
 	if port == wire.PortSnapshot {
 		return // snapshots are for book mode
 	}
-	h, body, err := wire.ParseFrameAs(p.magic, frame)
+	h, body, err := wire.ParseFrameAs(magic, frame)
 	if err != nil {
 		p.malformed++
 		return
