@@ -12,8 +12,8 @@ This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a
 - `hl-mbo` and `hl-tob` keep carrying channel 2 until the publisher stops sending it there, then carry
   Hyperliquid perpetuals (channel 1) only. Subscribe to the `-xyz` feeds for trade.xyz.
 - Keys can be limited to a region: Americas (`cmh`, `iad`), Tokyo (`nrt`) or Global. A key used outside its
-  region is refused with the same HTTP 401 as an unknown key. `lhr` accepts London-region keys only and is not
-  generally available.
+  region is refused with the same HTTP 401 as an unknown key. Global keys work at every metro, including `lhr`,
+  where a region-locked key must include London; `lhr` is not generally available.
 
 ### `hlfeed` CLI
 
@@ -33,8 +33,9 @@ This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a
   frame another feed already delivered (same magic, channel, port and Sequence Number, within a session) is
   dropped and counted in the new `Stats.Duplicates`, and the first feed to fail stops the rest and is
   returned as a `*FeedError` holding its URL.
-- `ErrKeyRejected` now says the key may also be invalid in this metro's region. `Dial` adds which region the
-  metro is in and where a key of another region works; `errors.Is(err, ErrKeyRejected)` still holds.
+- `ErrKeyRejected` now says the key may also be invalid in this metro's region. `Dial` adds which region a
+  region-locked key must include at that metro (Global keys work everywhere) and the metros of the other
+  regions; `errors.Is(err, ErrKeyRejected)` still holds.
 
 ## 0.1.1 (2026-12-01)
 

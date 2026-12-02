@@ -43,11 +43,11 @@ var feeds = []string{"mbo", "tob", "mbo-xyz", "tob-xyz"}
 // IsTOB reports whether feed sends top-of-book frames ([wire.MagicTOB]) rather than MBO frames.
 func IsTOB(feed string) bool { return feed == "tob" || feed == "tob-xyz" }
 
-// regions maps each metro to the region a region-locked key must be valid in to use it. lhr serves
-// London-region keys only and is not generally available.
+// regions maps each metro to the region a region-locked key must include to use it; Global keys work
+// at every metro. lhr has no listed plan, so it is not advertised.
 var regions = map[string]string{"cmh": "Americas", "iad": "Americas", "nrt": "Tokyo", "lhr": "London"}
 
-// Endpoint returns the feed URL for a metro (nrt, iad or cmh; lhr for London-region keys only) and
+// Endpoint returns the feed URL for a metro (nrt, iad or cmh; lhr is not generally available) and
 // a feed (mbo, tob, mbo-xyz or tob-xyz).
 func Endpoint(metro, feed string) (string, error) {
 	if regions[metro] == "" {
@@ -67,17 +67,19 @@ func keyRejected(feedURL string) error {
 		return ErrKeyRejected
 	}
 	metro, ok := strings.CutPrefix(strings.TrimSuffix(u.Hostname(), ".getoptimum.io"), "turbo-")
-	switch region := regions[metro]; {
-	case !ok || region == "":
+	region := regions[metro]
+	if !ok || region == "" {
 		return ErrKeyRejected
-	case metro == "lhr":
-		return fmt.Errorf("%w; lhr takes London-region keys only, other keys work at cmh or iad (Americas) "+
-			"or nrt (Tokyo)", ErrKeyRejected)
-	case region == "Tokyo":
-		return fmt.Errorf("%w; nrt is in the Tokyo region, an Americas key works at cmh or iad", ErrKeyRejected)
-	default:
-		return fmt.Errorf("%w; %s is in the Americas region, a Tokyo key works at nrt", ErrKeyRejected, metro)
 	}
+	return fmt.Errorf("%w; %s takes Global keys and keys that include the %s region (%s)",
+		ErrKeyRejected, metro, region, elsewhere[region])
+}
+
+// elsewhere names the metros serving the other listed regions; lhr is left out because it is not advertised.
+var elsewhere = map[string]string{
+	"Americas": "Tokyo: nrt",
+	"Tokyo":    "Americas: cmh, iad",
+	"London":   "Americas: cmh, iad; Tokyo: nrt",
 }
 
 // Dial connects to feedURL with key, sent as the websocket subprotocol "bearer.<key>", and offers

@@ -282,10 +282,10 @@ func TestEndpoint(t *testing.T) {
 
 func TestKeyRejectedNamesRegion(t *testing.T) {
 	for u, want := range map[string]string{
-		"wss://turbo-cmh.getoptimum.io/hl-mbo":     "cmh is in the Americas region, a Tokyo key works at nrt",
-		"wss://turbo-iad.getoptimum.io/hl-tob-xyz": "iad is in the Americas region, a Tokyo key works at nrt",
-		"wss://turbo-nrt.getoptimum.io/hl-mbo":     "nrt is in the Tokyo region, an Americas key works at cmh or iad",
-		"wss://turbo-lhr.getoptimum.io/hl-mbo":     "lhr takes London-region keys only",
+		"wss://turbo-cmh.getoptimum.io/hl-mbo":     "cmh takes Global keys and keys that include the Americas region (Tokyo: nrt)",
+		"wss://turbo-iad.getoptimum.io/hl-tob-xyz": "iad takes Global keys and keys that include the Americas region (Tokyo: nrt)",
+		"wss://turbo-nrt.getoptimum.io/hl-mbo":     "nrt takes Global keys and keys that include the Tokyo region (Americas: cmh, iad)",
+		"wss://turbo-lhr.getoptimum.io/hl-mbo":     "lhr takes Global keys and keys that include the London region (Americas: cmh, iad; Tokyo: nrt)",
 		"ws://127.0.0.1:1/hl-mbo":                  "not valid in this metro's region",
 	} {
 		err := keyRejected(u)

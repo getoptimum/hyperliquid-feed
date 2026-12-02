@@ -25,9 +25,9 @@ All integers are little-endian. Every message has a fixed layout. Signed fields 
 ## 1. Websocket messages and the container
 
 Connect with a websocket to `wss://turbo-<metro>.getoptimum.io/<feed>`, for example
-`wss://turbo-nrt.getoptimum.io/hl-mbo-xyz`, where `<metro>` is `nrt`, `iad` or `cmh` (`lhr` accepts
-London-region keys only and is not generally available). Each feed is its own connection; one key can be
-enabled for several.
+`wss://turbo-nrt.getoptimum.io/hl-mbo-xyz`, where `<metro>` is `nrt`, `iad` or `cmh` (`lhr` also exists
+but is not generally available; Global keys work there, and a region-locked key must include London). Each
+feed is its own connection; one key can be enabled for several.
 
 - **Authentication:** offer the subprotocol `bearer.<key>` (`Sec-WebSocket-Protocol`). The server echoes it on
   success. A missing or unknown key, one not enabled for this feed, or one limited to a region that does not

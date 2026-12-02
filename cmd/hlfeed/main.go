@@ -50,7 +50,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	var feeds, symbols string
 	fs.StringVar(&feeds, "feed", "mbo", "comma-separated feeds: mbo or tob (Hyperliquid, channel 1), "+
 		"mbo-xyz or tob-xyz (trade.xyz, channel 2)")
-	fs.StringVar(&o.metro, "metro", "", "endpoint metro: nrt, iad or cmh (required; lhr takes London-region keys only and is not generally available)")
+	fs.StringVar(&o.metro, "metro", "", "endpoint metro: nrt, iad or cmh (required; lhr is not generally available, and region-locked keys must include London to use it)")
 	fs.StringVar(&o.keyFile, "key-file", "", "file holding the feed key (required)")
 	fs.StringVar(&o.mode, "mode", "events", "events (every message) or book (rebuilt books, MBO feeds only)")
 	fs.IntVar(&o.depth, "depth", 10, "price levels per side in book mode")

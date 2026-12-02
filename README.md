@@ -46,9 +46,9 @@ Every feed is at `wss://turbo-<metro>.getoptimum.io/<feed>`, for example
 | Washington, D.C. (`iad`) | Americas | `hl-mbo`, `hl-tob`, `hl-mbo-xyz`, `hl-tob-xyz` |
 | Columbus, Ohio (`cmh`) | Americas | `hl-mbo`, `hl-tob`, `hl-mbo-xyz`, `hl-tob-xyz` |
 
-Use the metro closest to you that your key's region covers. A London metro (`lhr`) also exists; it accepts
-London-region keys only and is not generally available. The key is sent as the websocket subprotocol
-`bearer.<key>`.
+Use the metro closest to you that your key's region covers. A London metro (`lhr`) also exists but is not
+generally available: no plan lists it. Global keys work there; a region-locked key must include London. The
+key is sent as the websocket subprotocol `bearer.<key>`.
 
 **Compression.** The feeds send every message compressed with permessage-deflate (no context takeover). A
 client must offer it; one that does not is refused with HTTP 400. This client always offers it.
@@ -119,7 +119,7 @@ err = client.Subscribe(ctx, client.Options{
 | Symptom | Cause |
 |---|---|
 | HTTP 400 at connect, `ErrCompressionRequired` | the client did not offer permessage-deflate |
-| HTTP 401 or 403, `ErrKeyRejected` | the key is missing, mistyped, not enabled for this feed, or not valid in this metro's region (Americas: `cmh`, `iad`; Tokyo: `nrt`). The server answers all of these alike; try a metro in your key's region |
+| HTTP 401 or 403, `ErrKeyRejected` | the key is missing, mistyped, not enabled for this feed, or not valid in this metro's region (Americas: `cmh`, `iad`; Tokyo: `nrt`). Global keys work at every metro. The server answers all of these alike; try a metro in your key's region |
 | `ErrNotSelected` | something between you and the server (a proxy) stripped the subprotocol |
 | `no message for 5s`, then a reconnect | the network path stalled; the feed sends something at least every second |
 | `status` `resync` lines in book mode | data was lost; the book is rebuilt from the next snapshot |
