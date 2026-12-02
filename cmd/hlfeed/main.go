@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -36,24 +37,33 @@ func failed(err error) bool {
 }
 
 type options struct {
-	feed, metro, keyFile, mode string
-	depth                      int
-	symbols                    map[string]bool
+	feeds                []string
+	metro, keyFile, mode string
+	depth                int
+	symbols              map[string]bool
 }
 
 func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs := flag.NewFlagSet("hlfeed", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	o := &options{}
-	var symbols string
-	fs.StringVar(&o.feed, "feed", "mbo", "feed: mbo (market by order) or tob (top of book)")
-	fs.StringVar(&o.metro, "metro", "", "endpoint metro: nrt, iad or cmh (required)")
+	var feeds, symbols string
+	fs.StringVar(&feeds, "feed", "mbo", "comma-separated feeds: mbo or tob (Hyperliquid, channel 1), "+
+		"mbo-xyz or tob-xyz (trade.xyz, channel 2)")
+	fs.StringVar(&o.metro, "metro", "", "endpoint metro: nrt, iad or cmh (required; lhr is not generally available, and region-locked keys must include London to use it)")
 	fs.StringVar(&o.keyFile, "key-file", "", "file holding the feed key (required)")
-	fs.StringVar(&o.mode, "mode", "events", "events (every message) or book (rebuilt books, mbo only)")
+	fs.StringVar(&o.mode, "mode", "events", "events (every message) or book (rebuilt books, MBO feeds only)")
 	fs.IntVar(&o.depth, "depth", 10, "price levels per side in book mode")
 	fs.StringVar(&symbols, "symbols", "", "comma-separated symbols to print, e.g. BTC,ETH (default all)")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
+	}
+	for f := range strings.SplitSeq(feeds, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" || slices.Contains(o.feeds, f) {
+			return nil, fmt.Errorf("-feed %q: want distinct feeds separated by commas", feeds)
+		}
+		o.feeds = append(o.feeds, f)
 	}
 	switch {
 	case fs.NArg() > 0:
@@ -62,8 +72,8 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		return nil, errors.New("-metro and -key-file are required")
 	case o.mode != "events" && o.mode != "book":
 		return nil, fmt.Errorf("-mode %q: want events or book", o.mode)
-	case o.mode == "book" && o.feed != "mbo":
-		return nil, errors.New("-mode book needs -feed mbo")
+	case o.mode == "book" && slices.ContainsFunc(o.feeds, client.IsTOB):
+		return nil, errors.New("-mode book needs MBO feeds only (mbo, mbo-xyz)")
 	case o.depth < 1:
 		return nil, errors.New("-depth must be at least 1")
 	}
@@ -81,29 +91,51 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	url, err := client.Endpoint(o.metro, o.feed)
-	if err != nil {
-		return err
+	urls := make([]string, len(o.feeds))
+	for i, f := range o.feeds {
+		if urls[i], err = client.Endpoint(o.metro, f); err != nil {
+			return err
+		}
 	}
 	key, err := client.ReadKeyFile(o.keyFile)
 	if err != nil {
 		return err
 	}
+	return stream(ctx, o, urls, key, stdout, stderr)
+}
+
+// stream subscribes to urls[i] for o.feeds[i] and prints every feed through one printer.
+func stream(ctx context.Context, o *options, urls []string, key string, stdout, stderr io.Writer) error {
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	out := bufio.NewWriter(stdout)
 	defer func() { _ = out.Flush() }()
 	p := newPrinter(o, out, log)
-	var st client.Stats
-	log.Info("subscribing", "url", url, "mode", o.mode)
-	err = client.Subscribe(ctx, client.Options{
-		URL: url, Key: key, Stats: &st, Logger: log,
-		OnFrame: func(port wire.Port, frame []byte) error {
-			p.frame(port, frame)
-			return out.Flush()
-		},
-	})
-	log.Info("stopped", "messages", st.Messages.Load(), "frames", st.Frames.Load(),
-		"malformed_messages", st.Malformed.Load(), "malformed_frames", p.malformed,
-		"notices", st.Notices.Load(), "late_frames", st.Late.Load(), "reconnects", st.Reconnects.Load())
+	stats := make([]client.Stats, len(o.feeds))
+	subs := make([]client.Options, len(o.feeds))
+	for i, f := range o.feeds {
+		magic := wire.MagicMBO
+		if client.IsTOB(f) {
+			magic = wire.MagicTOB
+		}
+		log.Info("subscribing", "url", urls[i], "mode", o.mode)
+		subs[i] = client.Options{
+			URL: urls[i], Key: key, Stats: &stats[i], Logger: log,
+			OnFrame: func(port wire.Port, frame []byte) error {
+				p.frame(magic, port, frame)
+				return out.Flush()
+			},
+		}
+	}
+	err := client.SubscribeAll(ctx, subs...)
+	for i := range stats {
+		st := &stats[i]
+		log.Info("stopped", "feed", o.feeds[i], "messages", st.Messages.Load(), "frames", st.Frames.Load(),
+			"malformed_messages", st.Malformed.Load(), "notices", st.Notices.Load(), "late_frames", st.Late.Load(),
+			"duplicate_frames", st.Duplicates.Load(), "reconnects", st.Reconnects.Load())
+	}
+	log.Info("printed", "malformed_frames", p.malformed)
+	if fe, ok := errors.AsType[*client.FeedError](err); ok {
+		return fmt.Errorf("feed %s (%s): %w", o.feeds[slices.Index(urls, fe.URL)], fe.URL, fe.Err)
+	}
 	return err
 }

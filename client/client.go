@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -28,24 +29,57 @@ const ReadLimit = 1 << 20
 // Handshake errors. Subscribe returns them at once instead of retrying.
 var (
 	ErrCompressionRequired = errors.New("client: server requires permessage-deflate (HTTP 400)")
-	ErrKeyRejected         = errors.New("client: key rejected (HTTP 401 or 403)")
-	ErrNotSelected         = errors.New("client: server did not accept the bearer subprotocol")
-	ErrInvalidKey          = errors.New("client: key is empty or holds a character a key cannot contain")
+	// The server answers a key used outside its region exactly as it answers an unknown key.
+	ErrKeyRejected = errors.New("client: key rejected (HTTP 401 or 403): it is missing, mistyped, " +
+		"not enabled for this feed, or not valid in this metro's region")
+	ErrNotSelected = errors.New("client: server did not accept the bearer subprotocol")
+	ErrInvalidKey  = errors.New("client: key is empty or holds a character a key cannot contain")
 )
 
-// Endpoint returns the feed URL for a metro (nrt, iad or cmh) and a feed (mbo or tob).
+// feeds lists the feeds Endpoint accepts. hl-mbo and hl-tob carry Hyperliquid perpetuals (channel
+// 1), hl-mbo-xyz and hl-tob-xyz carry trade.xyz perpetuals (channel 2).
+var feeds = []string{"mbo", "tob", "mbo-xyz", "tob-xyz"}
+
+// IsTOB reports whether feed sends top-of-book frames ([wire.MagicTOB]) rather than MBO frames.
+func IsTOB(feed string) bool { return feed == "tob" || feed == "tob-xyz" }
+
+// regions maps each metro to the region a region-locked key must include to use it; Global keys work
+// at every metro. lhr has no listed plan, so it is not advertised.
+var regions = map[string]string{"cmh": "Americas", "iad": "Americas", "nrt": "Tokyo", "lhr": "London"}
+
+// Endpoint returns the feed URL for a metro (nrt, iad or cmh; lhr is not generally available) and
+// a feed (mbo, tob, mbo-xyz or tob-xyz).
 func Endpoint(metro, feed string) (string, error) {
-	switch metro {
-	case "nrt", "iad", "cmh", "lhr":
-	default:
+	if regions[metro] == "" {
 		return "", fmt.Errorf("client: unknown metro %q, want nrt, iad or cmh", metro)
 	}
-	switch feed {
-	case "mbo", "tob":
-	default:
-		return "", fmt.Errorf("client: unknown feed %q, want mbo or tob", feed)
+	if !slices.Contains(feeds, feed) {
+		return "", fmt.Errorf("client: unknown feed %q, want mbo, tob, mbo-xyz or tob-xyz", feed)
 	}
 	return "wss://turbo-" + metro + ".getoptimum.io/hl-" + feed, nil
+}
+
+// keyRejected adds the metro's region to ErrKeyRejected, since a key locked to another region is
+// refused just like a bad key.
+func keyRejected(feedURL string) error {
+	u, err := url.Parse(feedURL)
+	if err != nil {
+		return ErrKeyRejected
+	}
+	metro, ok := strings.CutPrefix(strings.TrimSuffix(u.Hostname(), ".getoptimum.io"), "turbo-")
+	region := regions[metro]
+	if !ok || region == "" {
+		return ErrKeyRejected
+	}
+	return fmt.Errorf("%w; %s takes Global keys and keys that include the %s region (%s)",
+		ErrKeyRejected, metro, region, elsewhere[region])
+}
+
+// elsewhere names the metros serving the other listed regions; lhr is left out because it is not advertised.
+var elsewhere = map[string]string{
+	"Americas": "Tokyo: nrt",
+	"Tokyo":    "Americas: cmh, iad",
+	"London":   "Americas: cmh, iad; Tokyo: nrt",
 }
 
 // Dial connects to feedURL with key, sent as the websocket subprotocol "bearer.<key>", and offers
@@ -64,7 +98,7 @@ func Dial(ctx context.Context, feedURL, key string) (*websocket.Conn, error) {
 			case http.StatusBadRequest:
 				return nil, ErrCompressionRequired
 			case http.StatusUnauthorized, http.StatusForbidden:
-				return nil, ErrKeyRejected
+				return nil, keyRejected(feedURL)
 			}
 		}
 		return nil, fmt.Errorf("client: dial: %w", err)
@@ -114,6 +148,7 @@ type Stats struct {
 	Malformed  atomic.Uint64 // binary messages that were not a valid container, delivered nothing
 	Notices    atomic.Uint64 // text messages: the server's notice that it skipped this client ahead
 	Late       atomic.Uint64 // frames dropped: duplicates, from a given-up gap, or of an earlier session
+	Duplicates atomic.Uint64 // SubscribeAll only: frames dropped because another feed delivered them
 	Reconnects atomic.Uint64
 }
 

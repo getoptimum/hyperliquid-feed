@@ -257,18 +257,45 @@ func TestOnFrameErrorWinsOverCancel(t *testing.T) {
 }
 
 func TestEndpoint(t *testing.T) {
-	if u, err := Endpoint("cmh", "mbo"); err != nil || u != "wss://turbo-cmh.getoptimum.io/hl-mbo" {
-		t.Fatalf("%q %v", u, err)
+	for _, c := range [][3]string{
+		{"cmh", "mbo", "wss://turbo-cmh.getoptimum.io/hl-mbo"},
+		{"lhr", "mbo", "wss://turbo-lhr.getoptimum.io/hl-mbo"},
+		{"nrt", "tob", "wss://turbo-nrt.getoptimum.io/hl-tob"},
+		{"iad", "mbo-xyz", "wss://turbo-iad.getoptimum.io/hl-mbo-xyz"},
+		{"nrt", "tob-xyz", "wss://turbo-nrt.getoptimum.io/hl-tob-xyz"},
+	} {
+		if u, err := Endpoint(c[0], c[1]); err != nil || u != c[2] {
+			t.Errorf("Endpoint(%q, %q) = %q, %v; want %q", c[0], c[1], u, err, c[2])
+		}
 	}
-	if u, err := Endpoint("lhr", "mbo"); err != nil || u != "wss://turbo-lhr.getoptimum.io/hl-mbo" {
-		t.Fatalf("%q %v", u, err)
-	}
-	if u, err := Endpoint("nrt", "tob"); err != nil || u != "wss://turbo-nrt.getoptimum.io/hl-tob" {
-		t.Fatalf("%q %v", u, err)
-	}
-	for _, c := range [][2]string{{"lon", "mbo"}, {"cmh", "l2"}} {
+	for _, c := range [][2]string{{"lon", "mbo"}, {"cmh", "l2"}, {"cmh", "xyz"}, {"cmh", "hl-mbo"}} {
 		if _, err := Endpoint(c[0], c[1]); err == nil {
 			t.Errorf("%v accepted", c)
+		}
+	}
+	for f, tob := range map[string]bool{"mbo": false, "mbo-xyz": false, "tob": true, "tob-xyz": true} {
+		if IsTOB(f) != tob {
+			t.Errorf("IsTOB(%q) = %v", f, !tob)
+		}
+	}
+}
+
+func TestKeyRejectedNamesRegion(t *testing.T) {
+	for u, want := range map[string]string{
+		"wss://turbo-cmh.getoptimum.io/hl-mbo":     "cmh takes Global keys and keys that include the Americas region (Tokyo: nrt)",
+		"wss://turbo-iad.getoptimum.io/hl-tob-xyz": "iad takes Global keys and keys that include the Americas region (Tokyo: nrt)",
+		"wss://turbo-nrt.getoptimum.io/hl-mbo":     "nrt takes Global keys and keys that include the Tokyo region (Americas: cmh, iad)",
+		"wss://turbo-lhr.getoptimum.io/hl-mbo":     "lhr takes Global keys and keys that include the London region (Americas: cmh, iad; Tokyo: nrt)",
+		"ws://127.0.0.1:1/hl-mbo":                  "not valid in this metro's region",
+	} {
+		err := keyRejected(u)
+		if !errors.Is(err, ErrKeyRejected) || !strings.Contains(err.Error(), want) {
+			t.Errorf("keyRejected(%q) = %v, want ErrKeyRejected naming %q", u, err, want)
+		}
+	}
+	for _, cause := range []string{"missing", "mistyped", "not enabled for this feed", "region"} {
+		if !strings.Contains(ErrKeyRejected.Error(), cause) {
+			t.Errorf("ErrKeyRejected does not say the key may be %s", cause)
 		}
 	}
 }

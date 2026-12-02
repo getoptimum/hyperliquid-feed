@@ -1,0 +1,119 @@
+package client
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/getoptimum/hyperliquid-feed/internal/wiretest"
+	"github.com/getoptimum/hyperliquid-feed/wire"
+)
+
+// stamp sets a frame's Send Timestamp, which tells a late frame of an old session from a new one.
+func stamp(f []byte, ts uint64) []byte {
+	binary.LittleEndian.PutUint64(f[12:], ts)
+	return f
+}
+
+func container(port wire.Port, f []byte) []byte { return wiretest.AppendContainer(nil, port, f) }
+
+type delivered struct {
+	ch, reset uint8
+	port      wire.Port
+	seq       uint64
+}
+
+// Feed a carries channels 1 and 2 and feed b only channel 2, as hl-mbo and hl-mbo-xyz do during
+// the move; channel 2 also changes session midway. Each frame must reach OnFrame once, in order.
+func TestSubscribeAllMergesFeeds(t *testing.T) {
+	var a, b [][]byte
+	ch1 := wiretest.NewFrameWriter(1, wire.PortMktdata)
+	ch2 := wiretest.NewFrameWriter(2, wire.PortMktdata)
+	for i := range 5 {
+		f := container(wire.PortMktdata, stamp(ch2.Frame(wire.Heartbeat{ChannelID: 2}), 1000+uint64(i)))
+		a = append(a, container(wire.PortMktdata, ch1.Frame(wire.Heartbeat{ChannelID: 1})), f)
+		b = append(b, f)
+	}
+	ch2.Reset(1)
+	for i := range 3 {
+		f := container(wire.PortMktdata, stamp(ch2.Frame(wire.Heartbeat{ChannelID: 2}), 2000+uint64(i)))
+		a, b = append(a, f), append(b, f)
+	}
+	const unique, dups = 13, 8
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var got []delivered // shared by both feeds without a lock: -race checks SubscribeAll serializes
+	var stA, stB Stats
+	onFrame := func(port wire.Port, f []byte) error {
+		h, _ := header(f)
+		got = append(got, delivered{h.ChannelID, h.ResetCount, port, h.Seq})
+		return nil
+	}
+	go func() {
+		for stA.Frames.Load()+stB.Frames.Load() < unique+dups && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		cancel() // a frame counted in Frames is fully handled before its session sees ctx end
+	}()
+	err := SubscribeAll(ctx,
+		Options{URL: (&server{deflate: true, echo: "bearer." + testKey, payload: a}).start(t), Key: testKey, Stats: &stA, OnFrame: onFrame},
+		Options{URL: (&server{deflate: true, echo: "bearer." + testKey, payload: b}).start(t), Key: testKey, Stats: &stB, OnFrame: onFrame},
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("SubscribeAll = %v, want context.Canceled", err)
+	}
+	if len(got) != unique || stA.Duplicates.Load()+stB.Duplicates.Load() != dups {
+		t.Fatalf("delivered %d frames and %d+%d duplicates, want %d and %d", len(got), stA.Duplicates.Load(), stB.Duplicates.Load(), unique, dups)
+	}
+	next := map[[2]uint8]uint64{}
+	for _, d := range got {
+		k := [2]uint8{d.ch, d.reset}
+		if d.seq != next[k] {
+			t.Fatalf("frame %+v out of order, want seq %d", d, next[k])
+		}
+		next[k]++
+	}
+}
+
+func TestSubscribeAllNamesRefusedFeed(t *testing.T) {
+	msgs, _ := feed()
+	ok := (&server{deflate: true, echo: "bearer." + testKey, payload: msgs}).start(t)
+	refused := (&server{status: http.StatusUnauthorized}).start(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	nop := func(wire.Port, []byte) error { return nil }
+	err := SubscribeAll(ctx, Options{URL: ok, Key: testKey, OnFrame: nop}, Options{URL: refused, Key: testKey, OnFrame: nop})
+	fe, isFeed := errors.AsType[*FeedError](err)
+	if !isFeed || fe.URL != refused || !errors.Is(err, ErrKeyRejected) {
+		t.Fatalf("SubscribeAll = %v, want ErrKeyRejected for %s", err, refused)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("SubscribeAll waited for ctx instead of stopping the healthy feed")
+	}
+	if err := SubscribeAll(ctx); err == nil {
+		t.Fatal("SubscribeAll with no feeds succeeded")
+	}
+}
+
+// The same Sequence Numbers on another magic or port are another stream, not duplicates.
+func TestDedupKeys(t *testing.T) {
+	d := newDedup()
+	mbo := wiretest.NewFrameWriter(2, wire.PortMktdata).Frame(wire.Heartbeat{})
+	tobW := wiretest.NewFrameWriter(2, wire.PortMktdata)
+	tobW.Magic = wire.MagicTOB
+	tob := tobW.Frame(wire.Heartbeat{})
+	ref := wiretest.NewFrameWriter(2, wire.PortRefdata).Frame(wire.Heartbeat{})
+	if d.seen(wire.PortMktdata, mbo) || d.seen(wire.PortMktdata, tob) || d.seen(wire.PortRefdata, ref) {
+		t.Fatal("a first frame was taken for a duplicate")
+	}
+	if !d.seen(wire.PortMktdata, mbo) || !d.seen(wire.PortMktdata, tob) || !d.seen(wire.PortRefdata, ref) {
+		t.Fatal("a repeated frame was delivered twice")
+	}
+	if d.seen(wire.PortMktdata, []byte("junk")) {
+		t.Fatal("an unparsable frame was dropped; Subscribe passes those through")
+	}
+}

@@ -6,22 +6,33 @@
 This document describes everything needed to decode the Hyperliquid feeds and rebuild order books, in any
 language. The Go packages in this repository (`wire`, `book`) implement it.
 
-There are two feeds:
+There are four feeds, an MBO and a TOB feed for each channel (section 5):
 
-| Feed | Path | Frame magic | Ports | Content |
-|---|---|---|---|---|
-| Market by order (MBO) | `/hl-mbo` | `0x4444` | mktdata, refdata, snapshot | every order add, cancel and execution, trades, book snapshots |
-| Top of book (TOB) | `/hl-tob` | `0x445A` | mktdata, refdata | best bid and offer per instrument, trades |
+| Feed | Path | Channel | Frame magic | Ports | Content |
+|---|---|---|---|---|---|
+| Market by order (MBO) | `/hl-mbo` | 1 | `0x4444` | mktdata, refdata, snapshot | every order add, cancel and execution, trades, book snapshots |
+| Market by order (MBO) | `/hl-mbo-xyz` | 2 | `0x4444` | mktdata, refdata, snapshot | the same |
+| Top of book (TOB) | `/hl-tob` | 1 | `0x445A` | mktdata, refdata | best bid and offer per instrument, trades |
+| Top of book (TOB) | `/hl-tob-xyz` | 2 | `0x445A` | mktdata, refdata | the same |
+
+**Transition.** `/hl-mbo` and `/hl-tob` also carry channel 2 until the publisher stops sending it there. The
+frames are the same on both paths, Sequence Numbers included, so a client subscribed to both receives each
+channel 2 frame twice in that window. Merge them by dropping a frame at or below the last Sequence Number
+delivered for its (frame magic, channel, port), as section 6 does for one connection.
 
 All integers are little-endian. Every message has a fixed layout. Signed fields are two's complement.
 
 ## 1. Websocket messages and the container
 
-Connect with a websocket to `wss://turbo-<metro>.getoptimum.io/hl-mbo` or `/hl-tob`, where `<metro>` is `nrt`,
-`iad` or `cmh`:
+Connect with a websocket to `wss://turbo-<metro>.getoptimum.io/<feed>`, for example
+`wss://turbo-nrt.getoptimum.io/hl-mbo-xyz`, where `<metro>` is `nrt`, `iad` or `cmh` (`lhr` also exists
+but is not generally available; Global keys work there, and a region-locked key must include London). Each
+feed is its own connection; one key can be enabled for several.
 
 - **Authentication:** offer the subprotocol `bearer.<key>` (`Sec-WebSocket-Protocol`). The server echoes it on
-  success. A missing or unknown key fails the handshake with HTTP 401 or 403.
+  success. A missing or unknown key, one not enabled for this feed, or one limited to a region that does not
+  include this metro (Americas: `cmh`, `iad`; Tokyo: `nrt`) fails the handshake with HTTP 401 or 403. The
+  response does not say which.
 - **Compression:** offer permessage-deflate (RFC 7692) with `client_no_context_takeover` and
   `server_no_context_takeover`. Each message is compressed on its own. A server that requires compression
   answers a client that does not offer it with HTTP 400.
@@ -326,8 +337,8 @@ or after New Anchor Seq.
 
 | Channel ID | Source ID | Instruments |
 |---|---|---|
-| 1 | 1 | Hyperliquid perpetuals (`BTC`, `ETH`, ...) |
-| 2 | 7 | trade.xyz perpetuals (`xyz:TSLA`, ...) |
+| 1 | 1 | Hyperliquid perpetuals (`BTC`, `ETH`, ...), on `/hl-mbo` and `/hl-tob` |
+| 2 | 7 | trade.xyz perpetuals (`xyz:TSLA`, ...), on `/hl-mbo-xyz` and `/hl-tob-xyz` |
 
 The Instrument ID is the coin's index in its dex's `universe` array from Hyperliquid's `meta` info request
 (for channel 1, Hyperliquid's asset index; for channel 2, the index within the `xyz` dex). An Instrument ID

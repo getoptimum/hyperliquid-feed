@@ -4,8 +4,10 @@
 
 ## Conventions
 
-- `channel` is 1 for Hyperliquid perpetuals and 2 for trade.xyz perpetuals. `instrument_id` is the coin's
-  index in its dex's `meta` universe; key instruments by (`channel`, `instrument_id`) or by `symbol`.
+- `channel` is 1 for Hyperliquid perpetuals (feeds `mbo`, `tob`) and 2 for trade.xyz perpetuals (feeds
+  `mbo-xyz`, `tob-xyz`). With several `-feed`s, every feed prints to the same stream and `channel` tells
+  them apart; a frame two feeds both carry prints once. `instrument_id` is the coin's index in its dex's
+  `meta` universe; key instruments by (`channel`, `instrument_id`) or by `symbol`.
 - Prices and quantities are exact decimal strings (`"97000.5"`), with as many decimals as the instrument's
   exponent. Parse them as decimals, not floats, if exactness matters.
 - `ts` is ns since the Unix epoch. `order_id` and `trade_id` are unsigned 64-bit integers, and `trade_id` can
@@ -17,8 +19,8 @@
 
 ## Events mode (default)
 
-`-feed mbo` prints `instrument`, `add`, `cancel`, `execute`, `trade`, `reset` and `block`. `-feed tob` prints
-`instrument`, `quote` and `trade`. Snapshots and heartbeats are not printed.
+MBO feeds (`mbo`, `mbo-xyz`) print `instrument`, `add`, `cancel`, `execute`, `trade`, `reset` and `block`. TOB
+feeds (`tob`, `tob-xyz`) print `instrument`, `quote` and `trade`. Snapshots and heartbeats are not printed.
 
 **instrument**: a new or changed instrument definition.
 
@@ -77,7 +79,7 @@ side is `null`.
 {"type":"quote","channel":1,"symbol":"BTC","instrument_id":0,"bid":{"price":"59194.0","qty":"6.58569","orders":29},"ask":{"price":"59195.0","qty":"3.54966","orders":16},"ts":1795589359601000000}
 ```
 
-## Book mode (`-mode book`, MBO only)
+## Book mode (`-mode book`, MBO feeds only)
 
 `hlfeed` rebuilds every order book from snapshots and deltas (see [wire-format.md](wire-format.md),
 section 7). After each block it prints the top `-depth` levels of every instrument that changed and is ready.
