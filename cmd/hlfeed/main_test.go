@@ -323,6 +323,13 @@ func TestStreamMergesFeeds(t *testing.T) {
 		`{"type":"trade","channel":1,"symbol":"BTC","instrument_id":0,"trade_id":2,"price":"97000.0","qty":"0.00001","aggressor":"unknown","ts":0}`,
 		`{"type":"trade","channel":2,"symbol":"xyz:TSLA","instrument_id":3,"trade_id":1,"price":"400.0","qty":"0.00001","aggressor":"unknown","ts":0}`,
 	}
+	streamWant(t, o, urls, want)
+}
+
+// streamWant runs stream until it printed len(want) lines, then a little longer so a duplicate
+// would show, and compares the sorted lines with want.
+func streamWant(t *testing.T, o *options, urls, want []string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var out syncBuffer
@@ -331,7 +338,7 @@ func TestStreamMergesFeeds(t *testing.T) {
 	for len(out.lines()) < len(want) && ctx.Err() == nil {
 		time.Sleep(time.Millisecond)
 	}
-	time.Sleep(50 * time.Millisecond) // time for a duplicate line to show up
+	time.Sleep(50 * time.Millisecond)
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("stream = %v", err)
@@ -341,6 +348,34 @@ func TestStreamMergesFeeds(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("printed\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+// Book mode shares one book.Books between feeds; -race checks they never touch it at once.
+func TestStreamBookModeMergesFeeds(t *testing.T) {
+	o, err := parseFlags([]string{"-metro", "cmh", "-key-file", "k", "-mode", "book", "-feed", "mbo,mbo-xyz"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, mkt, snap := wiretest.NewFrameWriter(2, wire.PortRefdata), wiretest.NewFrameWriter(2, wire.PortMktdata),
+		wiretest.NewFrameWriter(2, wire.PortSnapshot)
+	anchor := mkt.NextSeq()
+	xyz := [][]byte{
+		on(wire.PortRefdata, ref.Frame(btc(3, "xyz:TSLA"))),
+		on(wire.PortMktdata, mkt.Frame(wire.Heartbeat{})),
+		on(wire.PortSnapshot, snap.Frame(
+			wire.SnapshotBegin{InstrumentID: 3, AnchorSeq: anchor, TotalOrders: 1, SnapshotID: 1},
+			wire.SnapshotOrder{SnapshotID: 1, OrderID: 1, Side: wire.SideBid, Price: 3999, Quantity: 1},
+			wire.SnapshotEnd{InstrumentID: 3, AnchorSeq: anchor, SnapshotID: 1})),
+		on(wire.PortMktdata, mkt.Frame(
+			wire.OrderAdd{InstrumentID: 3, PerInstrumentSeq: 1, OrderID: 2, Side: wire.SideAsk, Price: 4001, Quantity: 1},
+			wire.BatchBoundary{BatchID: 7, BatchTime: 8})),
+	}
+	want := []string{
+		`{"type":"book","channel":2,"symbol":"xyz:TSLA","instrument_id":3,"block":7,"ts":8,` +
+			`"bids":[{"price":"399.9","qty":"0.00001","orders":1}],"asks":[{"price":"400.1","qty":"0.00001","orders":1}]}`,
+		`{"type":"status","channel":2,"symbol":"xyz:TSLA","instrument_id":3,"status":"ready"}`,
+	}
+	streamWant(t, o, []string{feedServer(t, 0, xyz...), feedServer(t, 0, xyz...)}, want)
 }
 
 func TestStreamNamesRefusedFeed(t *testing.T) {
