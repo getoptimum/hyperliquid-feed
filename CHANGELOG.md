@@ -2,15 +2,15 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the API.
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-03)
 
 ### Feeds
 
 - New feeds `hl-mbo-xyz` and `hl-tob-xyz` carry trade.xyz perpetuals (channel 2), at
   `wss://turbo-<metro>.getoptimum.io/hl-mbo-xyz` and `/hl-tob-xyz`. Frames, magics, channel IDs and Sequence
   Numbers are unchanged.
-- `hl-mbo` and `hl-tob` keep carrying channel 2 until the publisher stops sending it there, then carry
-  Hyperliquid perpetuals (channel 1) only. Subscribe to the `-xyz` feeds for trade.xyz.
+- From 2026-12-03 `hl-mbo` and `hl-tob` carry Hyperliquid perpetuals (channel 1) only. Subscribe to the `-xyz`
+  feeds for trade.xyz; 0.1.x clients reading `hl-mbo` or `hl-tob` no longer receive it.
 - Keys can be limited to a region: Americas (`cmh`, `iad`), Tokyo (`nrt`) or Global. A key used outside its
   region is refused with the same HTTP 401 as an unknown key. Global keys work at every metro, including `lhr`,
   where a region-locked key must include London; `lhr` is not generally available.

@@ -9,12 +9,10 @@ Client library and command-line tool for Optimum's Hyperliquid market data feeds
 | **Top of book** (`hl-tob`) | Hyperliquid perpetuals (channel 1) | the best bid and offer of every instrument after each block, and trades |
 | **Top of book** (`hl-tob-xyz`) | trade.xyz perpetuals (channel 2) | the same, for trade.xyz |
 
-**trade.xyz is moving to its own feeds.** Until now `hl-mbo` and `hl-tob` carried both channels. They keep
-carrying channel 2 until the publisher stops sending it there, then carry channel 1 only; subscribe to
-`hl-mbo-xyz` or `hl-tob-xyz` for trade.xyz. Frames, magics, channel IDs and Sequence Numbers are the same on
-the new feeds. While both carry channel 2, a client subscribed to `hl-mbo` and `hl-mbo-xyz` receives each
-channel 2 frame twice; drop the second copy by (channel, port, Sequence Number), as `hlfeed` and
-`client.SubscribeAll` do.
+**trade.xyz has its own feeds.** Until 2026-12-03 `hl-mbo` and `hl-tob` carried both channels; from then on they
+carry channel 1 only. Subscribe to `hl-mbo-xyz` or `hl-tob-xyz` for trade.xyz. Frames, magics, channel IDs and
+Sequence Numbers are the same on the new feeds. If a channel 2 frame ever arrives on both, `hlfeed` and
+`client.SubscribeAll` drop the second copy by (channel, port, Sequence Number).
 
 Three ways to consume them:
 
