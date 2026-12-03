@@ -15,10 +15,10 @@ There are four feeds, an MBO and a TOB feed for each channel (section 5):
 | Top of book (TOB) | `/hl-tob` | 1 | `0x445A` | mktdata, refdata | best bid and offer per instrument, trades |
 | Top of book (TOB) | `/hl-tob-xyz` | 2 | `0x445A` | mktdata, refdata | the same |
 
-**Transition.** `/hl-mbo` and `/hl-tob` also carry channel 2 until the publisher stops sending it there. The
-frames are the same on both paths, Sequence Numbers included, so a client subscribed to both receives each
-channel 2 frame twice in that window. Merge them by dropping a frame at or below the last Sequence Number
-delivered for its (frame magic, channel, port), as section 6 does for one connection.
+**Channel 2 moved.** Until 2026-12-03 `/hl-mbo` and `/hl-tob` also carried channel 2; they now carry channel 1
+only. The frames on the `-xyz` paths are the same as they were there, Sequence Numbers included, so a client that
+reads both should still merge them by dropping a frame at or below the last Sequence Number delivered for its
+(frame magic, channel, port), as section 6 does for one connection.
 
 All integers are little-endian. Every message has a fixed layout. Signed fields are two's complement.
 
