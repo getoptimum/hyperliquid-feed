@@ -122,8 +122,9 @@ func writeBenchRaw(path string, summaries []benchSummary) error {
 	}
 	enc := json.NewEncoder(out)
 	for i := range summaries {
-		for j := range summaries[i].Samples {
-			if err := enc.Encode(summaries[i].Samples[j]); err != nil {
+		samples := summaries[i].Samples
+		for j := range samples {
+			if err := enc.Encode(samples[j]); err != nil {
 				return err
 			}
 		}

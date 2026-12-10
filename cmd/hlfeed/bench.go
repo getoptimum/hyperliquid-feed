@@ -232,29 +232,8 @@ func raceHyperliquid(
 				if port == wire.PortSnapshot {
 					return nil
 				}
-				now := time.Now().UnixNano()
 				// Malformed frames are skipped: a decode fault must not stop the race.
-				if h, body, err := wire.ParseFrameAs(magic, frame); err == nil {
-					for len(body) > 0 {
-						typ, msg, rest, nextErr := wire.NextMessage(body)
-						if nextErr != nil {
-							break
-						}
-						body = rest
-						switch typ {
-						case wire.TypeInstrumentDefinition:
-							if d, err := wire.DecodeInstrumentDefinition(msg); err == nil {
-								symbolsByID[instKey{h.ChannelID, d.InstrumentID}] = wire.Text(d.Symbol[:])
-							}
-						case wire.TypeTrade:
-							if tr, err := wire.DecodeTrade(msg); err == nil {
-								if symbolsByID[instKey{h.ChannelID, tr.InstrumentID}] == symbol {
-									tracker.recordOptimum(tr.TradeID, now)
-								}
-							}
-						}
-					}
-				}
+				recordOptimumTrades(magic, frame, time.Now().UnixNano(), symbol, symbolsByID, tracker)
 				return nil
 			},
 		})
@@ -276,6 +255,41 @@ func raceHyperliquid(
 		return benchSummary{}, optErr
 	}
 	return tracker.summarize(benchLabel(feed), optURL, pubURL, elapsed, optErr, pubErr), nil
+}
+
+// recordOptimumTrades decodes one Optimum frame and records matching trades.
+// Decode faults return early so a bad frame cannot stop the race.
+func recordOptimumTrades(
+	magic uint16,
+	frame []byte,
+	now int64,
+	symbol string,
+	symbolsByID map[instKey]string,
+	tracker *benchTracker,
+) {
+	h, body, err := wire.ParseFrameAs(magic, frame)
+	if err != nil {
+		return
+	}
+	for len(body) > 0 {
+		typ, msg, rest, err := wire.NextMessage(body)
+		if err != nil {
+			return
+		}
+		body = rest
+		switch typ {
+		case wire.TypeInstrumentDefinition:
+			if d, err := wire.DecodeInstrumentDefinition(msg); err == nil {
+				symbolsByID[instKey{h.ChannelID, d.InstrumentID}] = wire.Text(d.Symbol[:])
+			}
+		case wire.TypeTrade:
+			if tr, err := wire.DecodeTrade(msg); err == nil {
+				if symbolsByID[instKey{h.ChannelID, tr.InstrumentID}] == symbol {
+					tracker.recordOptimum(tr.TradeID, now)
+				}
+			}
+		}
+	}
 }
 
 func isFatalAuthErr(err error) bool {
