@@ -30,8 +30,12 @@ type benchSummary struct {
 	PublicURL      string
 	Elapsed        time.Duration
 	Matched        int
+	PublicMsgs     int // distinct public messages among matched events; trades of one block share one
 	OptimumTotal   int
 	PublicTotal    int
+	OptimumMissed  int
+	PublicMissed   int
+	Settled        int // events matched or missed, the coverage base
 	OptimumLag     int
 	MedianLeadMs   float64
 	P95LeadMs      float64
@@ -45,6 +49,33 @@ type benchSummary struct {
 	PublicErr      string
 }
 
+// OptimumPct and PublicPct are the shares of settled events each side delivered.
+func (s *benchSummary) OptimumPct() float64 { return coveragePct(s.Settled, s.OptimumMissed) }
+func (s *benchSummary) PublicPct() float64  { return coveragePct(s.Settled, s.PublicMissed) }
+
+func coveragePct(settled, missed int) float64 {
+	if settled == 0 {
+		return 0
+	}
+	return 100 * float64(settled-missed) / float64(settled)
+}
+
+const (
+	sideOptimum = iota
+	sidePublic
+)
+
+// benchMissAfter is how long an event may wait for the other feed before that feed counts as missing it.
+const benchMissAfter = 10 * time.Second
+
+type benchEvent struct {
+	id    uint64
+	first int64
+	at    [2]int64 // arrival per side, 0 until seen
+	// counted is false for events first seen before both sides were live: one side could not have seen them.
+	counted bool
+}
+
 // benchTracker pairs event arrivals from Optimum and the public feed on one host clock.
 type benchTracker struct {
 	feed    string
@@ -54,44 +85,78 @@ type benchTracker struct {
 	done    chan struct{}
 	once    sync.Once
 	mu      sync.Mutex
-	optimum map[uint64]int64
-	public  map[uint64]int64
-	matched map[uint64]bool
+	live    [2]bool
+	events  map[uint64]*benchEvent
+	order   []*benchEvent // by first arrival, for expiry
+	seen    [2]int
+	missed  [2]int
 	samples []benchSample
 	lag     int
 }
 
 func newBenchTracker(feed, metro, symbol string, want int) *benchTracker {
 	return &benchTracker{
-		feed:    feed,
-		metro:   metro,
-		symbol:  symbol,
-		want:    want,
-		done:    make(chan struct{}),
-		optimum: map[uint64]int64{},
-		public:  map[uint64]int64{},
-		matched: map[uint64]bool{},
+		feed:   feed,
+		metro:  metro,
+		symbol: symbol,
+		want:   want,
+		done:   make(chan struct{}),
+		events: map[uint64]*benchEvent{},
 	}
 }
 
-func (t *benchTracker) recordOptimum(id uint64, ns int64) {
+func (t *benchTracker) markLive(side int) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if _, ok := t.optimum[id]; ok {
-		return
-	}
-	t.optimum[id] = ns
-	t.tryMatchLocked(id)
+	t.live[side] = true
+	t.mu.Unlock()
 }
 
-func (t *benchTracker) recordPublic(id uint64, ns int64) {
+func (t *benchTracker) recordOptimum(id uint64, ns int64) { t.record(sideOptimum, id, ns) }
+func (t *benchTracker) recordPublic(id uint64, ns int64)  { t.record(sidePublic, id, ns) }
+
+func (t *benchTracker) record(side int, id uint64, ns int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if _, ok := t.public[id]; ok {
+	t.expireLocked(ns)
+	ev := t.events[id]
+	if ev == nil {
+		ev = &benchEvent{id: id, first: ns, counted: t.live[sideOptimum] && t.live[sidePublic]}
+		t.events[id] = ev
+		t.order = append(t.order, ev)
+	}
+	if ev.at[side] != 0 {
 		return
 	}
-	t.public[id] = ns
-	t.tryMatchLocked(id)
+	ev.at[side] = ns
+	if !ev.counted {
+		return
+	}
+	t.seen[side]++
+	if ev.at[1-side] != 0 {
+		t.matchLocked(ev)
+	}
+}
+
+// expireLocked settles events older than benchMissAfter, counting a miss for the side that lacks them.
+func (t *benchTracker) expireLocked(now int64) {
+	n := 0
+	for _, ev := range t.order {
+		if now-ev.first < int64(benchMissAfter) {
+			break
+		}
+		t.settleLocked(ev)
+		delete(t.events, ev.id)
+		n++
+	}
+	t.order = t.order[n:]
+}
+
+func (t *benchTracker) settleLocked(ev *benchEvent) {
+	for side := range ev.at {
+		if ev.counted && ev.at[side] == 0 {
+			t.missed[side]++
+		}
+	}
 }
 
 func (t *benchTracker) recordLag() {
@@ -100,24 +165,15 @@ func (t *benchTracker) recordLag() {
 	t.mu.Unlock()
 }
 
-func (t *benchTracker) tryMatchLocked(id uint64) {
-	if t.matched[id] {
-		return
-	}
-	optNs, okOpt := t.optimum[id]
-	pubNs, okPub := t.public[id]
-	if !okOpt || !okPub {
-		return
-	}
-	t.matched[id] = true
-	deltaMs := float64(optNs-pubNs) / 1e6
+func (t *benchTracker) matchLocked(ev *benchEvent) {
+	deltaMs := float64(ev.at[sideOptimum]-ev.at[sidePublic]) / 1e6
 	t.samples = append(t.samples, benchSample{
 		Feed:      t.feed,
 		Metro:     t.metro,
 		Symbol:    t.symbol,
-		EventID:   id,
-		OptimumNs: optNs,
-		PublicNs:  pubNs,
+		EventID:   ev.id,
+		OptimumNs: ev.at[sideOptimum],
+		PublicNs:  ev.at[sidePublic],
 		DeltaMs:   deltaMs,
 		LeadMs:    -deltaMs,
 	})
@@ -126,28 +182,29 @@ func (t *benchTracker) tryMatchLocked(id uint64) {
 	}
 }
 
-func (t *benchTracker) summarize(label, optimumURL, publicURL string, elapsed time.Duration, optErr, pubErr error) benchSummary {
+// summarize settles events older than benchMissAfter at end; younger unmatched ones were in flight.
+func (t *benchTracker) summarize(label, optimumURL, publicURL string, elapsed time.Duration, end int64, optErr, pubErr error) benchSummary {
 	t.mu.Lock()
+	t.expireLocked(end)
 	samples := slices.Clone(t.samples)
-	optTotal := len(t.optimum)
-	pubTotal := len(t.public)
-	lag := t.lag
-	t.mu.Unlock()
-
 	s := benchSummary{
-		Feed:         t.feed,
-		Label:        label,
-		Metro:        t.metro,
-		Symbol:       t.symbol,
-		OptimumURL:   optimumURL,
-		PublicURL:    publicURL,
-		Elapsed:      elapsed,
-		Matched:      len(samples),
-		OptimumTotal: optTotal,
-		PublicTotal:  pubTotal,
-		OptimumLag:   lag,
-		Samples:      samples,
+		Feed:          t.feed,
+		Label:         label,
+		Metro:         t.metro,
+		Symbol:        t.symbol,
+		OptimumURL:    optimumURL,
+		PublicURL:     publicURL,
+		Elapsed:       elapsed,
+		Matched:       len(samples),
+		OptimumTotal:  t.seen[sideOptimum],
+		PublicTotal:   t.seen[sidePublic],
+		OptimumMissed: t.missed[sideOptimum],
+		PublicMissed:  t.missed[sidePublic],
+		Settled:       len(samples) + t.missed[sideOptimum] + t.missed[sidePublic],
+		OptimumLag:    t.lag,
+		Samples:       samples,
 	}
+	t.mu.Unlock()
 	if optErr != nil {
 		s.OptimumErr = optErr.Error()
 	}
@@ -159,9 +216,11 @@ func (t *benchTracker) summarize(label, optimumURL, publicURL string, elapsed ti
 	}
 
 	leads := make([]float64, len(samples))
+	msgs := map[int64]bool{}
 	var first, optLate, pubLate int
 	for i, sample := range samples {
 		leads[i] = sample.LeadMs
+		msgs[sample.PublicNs] = true
 		if sample.LeadMs > 0 {
 			first++
 		}
@@ -175,6 +234,7 @@ func (t *benchTracker) summarize(label, optimumURL, publicURL string, elapsed ti
 	slices.Sort(leads)
 
 	n := float64(len(leads))
+	s.PublicMsgs = len(msgs)
 	s.MedianLeadMs = percentile(leads, 0.50)
 	s.P95LeadMs = percentile(leads, 0.95)
 	s.P05LeadMs = percentile(leads, 0.05)
@@ -202,7 +262,10 @@ func percentile(sorted []float64, p float64) float64 {
 	return sorted[lo]*(1-frac) + sorted[hi]*frac
 }
 
-// leadSparkline bins lead values (ms) into 21 buckets spanning [-200ms, +400ms] using Unicode blocks.
+// sparkLegend labels leadSparkline's span; the edge bins also hold the leads clamped beyond it.
+const sparkLegend = "≤-200ms %s ≥+400ms"
+
+// leadSparkline bins lead values (ms) into buckets spanning [-200ms, +400ms] using Unicode blocks.
 func leadSparkline(leads []float64, bins int) string {
 	if len(leads) == 0 || bins < 1 {
 		return ""

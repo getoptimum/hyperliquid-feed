@@ -122,7 +122,9 @@ hlfeed bench -metro nrt -feed tob,tob-xyz,rh -samples 200 -html report.html -raw
 hlfeed bench -metro cmh -feed tob -brief
 ```
 
-By default, `hlfeed bench` reads `~/.config/optimum-feed.key` (override with `-key-file`). Hyperliquid feeds match trades on `tid` against `wss://api.hyperliquid.xyz/ws`; `rh` matches blocks on `sequenceNumber` against `wss://feed.mainnet.chain.robinhood.com` using Tokyo (`nrt`).
+By default, `hlfeed bench` reads `~/.config/hlfeed.key` (override with `-key-file`). Hyperliquid feeds match trades on `tid` against `wss://api.hyperliquid.xyz/ws`; `rh` matches blocks on `sequenceNumber` against `wss://feed.mainnet.chain.robinhood.com` using Tokyo (`nrt`). `-symbol` applies to the feeds of its kind (`xyz:` symbols to the `-xyz` feeds).
+
+Samples count trades, and the trades of one public message share its arrival time, so the report also gives the number of public messages matched. Only events first seen after both sides are live count. An event one side has not delivered within 10 s counts as missed by it, and the report gives each side's share of these settled events. A race ends early, and says why, if either connection fails; `hlfeed bench` exits non-zero when such a race matched nothing. Optimum arrivals are stamped when the client hands a frame over (after a goroutine handoff and container split; the bench turns off its reorder hold), public ones straight after the read, so the lead slightly understates Optimum's.
 
 ## Troubleshooting
 

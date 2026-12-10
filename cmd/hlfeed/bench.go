@@ -24,7 +24,7 @@ import (
 const (
 	defaultHLPublicURL = "wss://api.hyperliquid.xyz/ws"
 	defaultRHPublicURL = "wss://feed.mainnet.chain.robinhood.com"
-	defaultKeyRelPath  = ".config/optimum-feed.key"
+	defaultKeyRelPath  = ".config/hlfeed.key"
 	feedRH             = "rh"
 )
 
@@ -61,8 +61,8 @@ func parseBenchFlags(args []string, stderr io.Writer) (*benchOptions, error) {
 	fs.StringVar(&feeds, "feed", "tob", "comma-separated feeds to benchmark: tob, tob-xyz, mbo, mbo-xyz, rh")
 	fs.StringVar(&o.metro, "metro", "", "endpoint metro: nrt, iad or cmh (required; rh uses nrt)")
 	fs.StringVar(&o.keyFile, "key-file", defaultKeyFilePath(), "file holding the feed key")
-	fs.StringVar(&o.symbol, "symbol", "", "Hyperliquid symbol to match (default BTC for native, xyz:TSLA for xyz)")
-	fs.IntVar(&o.samples, "samples", 200, "matched events per feed before stopping (0 = run for -duration)")
+	fs.StringVar(&o.symbol, "symbol", "", "symbol to match on the feeds of its kind: native, or xyz: for -xyz feeds (default BTC and xyz:TSLA)")
+	fs.IntVar(&o.samples, "samples", 200, "matched trades (blocks for rh) per feed before stopping (0 = run for -duration)")
 	fs.DurationVar(&o.duration, "duration", 2*time.Minute, "maximum time to run per feed")
 	fs.BoolVar(&o.brief, "brief", false, "print one compact summary line per feed")
 	fs.StringVar(&o.htmlPath, "html", "", "write a self-contained HTML report to this path")
@@ -84,6 +84,8 @@ func parseBenchFlags(args []string, stderr io.Writer) (*benchOptions, error) {
 		return nil, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case o.metro == "":
 		return nil, errors.New("-metro is required (nrt, iad, or cmh)")
+	case o.symbol != "" && !slices.ContainsFunc(o.feeds, func(f string) bool { return benchSymbol(f, o.symbol) == o.symbol }):
+		return nil, fmt.Errorf("-symbol %q matches none of the feeds %q", o.symbol, feeds)
 	case o.keyFile == "":
 		return nil, errors.New("-key-file is required")
 	case o.samples < 0:
@@ -101,60 +103,77 @@ func runBench(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return err
 	}
+	urls := make([]string, len(o.feeds))
+	for i, feed := range o.feeds {
+		if urls[i], err = benchOptimumURL(o.metro, feed); err != nil {
+			return err
+		}
+	}
 	key, err := client.ReadKeyFile(o.keyFile)
 	if err != nil {
 		return err
 	}
+	return bench(ctx, o, urls, key, stdout, stderr)
+}
+
+// bench races o.feeds[i] on urls[i] in turn. A fatal key error stops it, but finished feeds are still reported.
+func bench(ctx context.Context, o *benchOptions, urls []string, key string, stdout, stderr io.Writer) error {
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	summaries := make([]benchSummary, 0, len(o.feeds))
-
+	var fatal error
 	for i, feed := range o.feeds {
 		if ctx.Err() != nil {
 			break
 		}
-		metro := o.metro
+		metro, symbol := o.metro, benchSymbol(feed, o.symbol)
 		if feed == feedRH {
 			metro = "nrt"
 		}
-		optURL, err := benchOptimumURL(metro, feed)
-		if err != nil {
-			return err
-		}
-		symbol := benchSymbol(feed, o.symbol)
 		log.Info("benchmarking", "step", fmt.Sprintf("%d/%d", i+1, len(o.feeds)),
 			"feed", feed, "metro", metro, "symbol", symbol, "samples", o.samples, "max_duration", o.duration)
 
 		var summary benchSummary
+		var err error
 		if feed == feedRH {
-			summary, err = raceRobinhood(ctx, optURL, o.rhPublicURL, key, metro, o.samples, o.duration)
+			summary, err = raceRobinhood(ctx, urls[i], o.rhPublicURL, key, metro, o.samples, o.duration)
 		} else {
-			summary, err = raceHyperliquid(ctx, feed, optURL, o.hlPublicURL, key, metro, symbol, o.samples, o.duration, log)
+			summary, err = raceHyperliquid(ctx, feed, urls[i], o.hlPublicURL, key, metro, symbol, o.samples, o.duration, log)
 		}
-		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			return err
+		if err != nil {
+			fatal = fmt.Errorf("feed %s: %w", feed, err)
+			break
 		}
 		summaries = append(summaries, summary)
 	}
 
 	if o.htmlPath != "" {
 		if err := writeBenchHTML(o.htmlPath, summaries); err != nil {
-			return fmt.Errorf("write html report: %w", err)
+			return errors.Join(fatal, fmt.Errorf("write html report: %w", err))
 		}
 	}
 	if o.rawPath != "" {
 		if err := writeBenchRaw(o.rawPath, summaries); err != nil {
-			return fmt.Errorf("write raw data: %w", err)
+			return errors.Join(fatal, fmt.Errorf("write raw data: %w", err))
 		}
 	}
 	writeBenchReport(stdout, summaries, o.brief, o.htmlPath, o.rawPath)
-	return nil
+	return errors.Join(fatal, benchErr(summaries))
+}
+
+// benchErr fails the run for each race that lost a connection before matching anything.
+func benchErr(summaries []benchSummary) error {
+	var errs []error
+	for i := range summaries {
+		s := &summaries[i]
+		if s.Matched == 0 && (s.OptimumErr != "" || s.PublicErr != "") {
+			errs = append(errs, fmt.Errorf("feed %s: no matched events (%s)", s.Feed, sideErrs(s)))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func benchOptimumURL(metro, feed string) (string, error) {
 	if feed == feedRH {
-		if metro != "nrt" {
-			return "", fmt.Errorf("robinhood chain feed is served from nrt, got %q", metro)
-		}
 		return "wss://turbo-nrt.getoptimum.io/" + feedRH, nil
 	}
 	return client.Endpoint(metro, feed)
@@ -164,10 +183,11 @@ func benchSymbol(feed, override string) string {
 	if feed == feedRH {
 		return ""
 	}
-	if override != "" {
+	xyz := strings.HasSuffix(feed, "-xyz")
+	if override != "" && strings.HasPrefix(override, "xyz:") == xyz {
 		return override
 	}
-	if strings.HasSuffix(feed, "-xyz") {
+	if xyz {
 		return "xyz:TSLA"
 	}
 	return "BTC"
@@ -197,64 +217,72 @@ func raceHyperliquid(
 	duration time.Duration,
 	log *slog.Logger,
 ) (benchSummary, error) {
-	raceCtx, cancel := context.WithTimeout(ctx, duration)
-	defer cancel()
-
 	tracker := newBenchTracker(feed, metro, symbol, samples)
-	go func() {
-		select {
-		case <-tracker.done:
-			cancel()
-		case <-raceCtx.Done():
-		}
-	}()
-
 	magic := wire.MagicMBO
 	if client.IsTOB(feed) {
 		magic = wire.MagicTOB
 	}
+	symbolsByID := map[instKey]string{}
+	var stats client.Stats
+	start := time.Now()
 
-	var (
-		wg          sync.WaitGroup
-		optErr      error
-		pubErr      error
-		start       = time.Now()
-		symbolsByID = map[instKey]string{}
-	)
-
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		var stats client.Stats
-		optErr = client.Subscribe(raceCtx, client.Options{
-			URL: optURL, Key: key, Stats: &stats, Logger: log,
-			OnFrame: func(port wire.Port, frame []byte) error {
-				if port == wire.PortSnapshot {
+	optErr, pubErr := raceSides(ctx, duration, tracker.done,
+		func(ctx context.Context) error {
+			return client.Subscribe(ctx, client.Options{
+				URL: optURL, Key: key, Stats: &stats, Logger: log,
+				// Holding a frame for a gap would delay its arrival stamp; the tracker drops repeats itself.
+				ReorderWait: -1,
+				OnFrame: func(port wire.Port, frame []byte) error {
+					if port == wire.PortSnapshot {
+						return nil
+					}
+					// Malformed frames are skipped: a decode fault must not stop the race.
+					recordOptimumTrades(magic, frame, time.Now().UnixNano(), symbol, symbolsByID, tracker)
 					return nil
-				}
-				// Malformed frames are skipped: a decode fault must not stop the race.
-				recordOptimumTrades(magic, frame, time.Now().UnixNano(), symbol, symbolsByID, tracker)
-				return nil
-			},
-		})
-		if stats.Notices.Load() > 0 {
-			for range stats.Notices.Load() {
-				tracker.recordLag()
-			}
-		}
-	}()
-
-	go func() {
-		defer wg.Done()
-		pubErr = readHLPublicTrades(raceCtx, pubURL, symbol, tracker)
-	}()
-
-	wg.Wait()
-	elapsed := time.Since(start)
+				},
+			})
+		},
+		func(ctx context.Context) error { return readHLPublicTrades(ctx, pubURL, symbol, tracker) },
+	)
+	for range stats.Notices.Load() {
+		tracker.recordLag()
+	}
 	if isFatalAuthErr(optErr) {
 		return benchSummary{}, optErr
 	}
-	return tracker.summarize(benchLabel(feed), optURL, pubURL, elapsed, optErr, pubErr), nil
+	return tracker.summarize(benchLabel(feed), optURL, pubURL, time.Since(start), time.Now().UnixNano(), optErr, pubErr), nil
+}
+
+// raceSides runs both readers until duration, done, or ctx ends. A reader that fails ends the race so a
+// dead side cannot skew it; only such failures are returned, not the cancellation that follows.
+func raceSides(
+	ctx context.Context,
+	duration time.Duration,
+	done <-chan struct{},
+	optimum, public func(context.Context) error,
+) (optErr, pubErr error) {
+	ctx, cancel := context.WithTimeout(ctx, duration)
+	defer cancel()
+	go func() {
+		select {
+		case <-done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	var wg sync.WaitGroup
+	side := func(read func(context.Context) error, errp *error) {
+		wg.Go(func() {
+			if err := read(ctx); ctx.Err() == nil {
+				*errp = err
+				cancel()
+			}
+		})
+	}
+	side(optimum, &optErr)
+	side(public, &pubErr)
+	wg.Wait()
+	return optErr, pubErr
 }
 
 // recordOptimumTrades decodes one Optimum frame and records matching trades.
@@ -280,7 +308,11 @@ func recordOptimumTrades(
 		switch typ {
 		case wire.TypeInstrumentDefinition:
 			if d, err := wire.DecodeInstrumentDefinition(msg); err == nil {
-				symbolsByID[instKey{h.ChannelID, d.InstrumentID}] = wire.Text(d.Symbol[:])
+				sym := wire.Text(d.Symbol[:])
+				symbolsByID[instKey{h.ChannelID, d.InstrumentID}] = sym
+				if sym == symbol {
+					tracker.markLive(sideOptimum)
+				}
 			}
 		case wire.TypeTrade:
 			if tr, err := wire.DecodeTrade(msg); err == nil {
@@ -299,13 +331,25 @@ func isFatalAuthErr(err error) bool {
 		errors.Is(err, client.ErrNotSelected)
 }
 
+// hlPingInterval keeps the public socket open: Hyperliquid closes one that sends nothing for 60 s.
+var hlPingInterval = 50 * time.Second
+
+// dialPublic offers permessage-deflate, which the Robinhood relay requires (HTTP 400 otherwise).
+func dialPublic(ctx context.Context, pubURL string) (*websocket.Conn, error) {
+	c, _, err := websocket.Dial(ctx, pubURL, &websocket.DialOptions{CompressionMode: websocket.CompressionNoContextTakeover})
+	if err != nil {
+		return nil, err
+	}
+	c.SetReadLimit(client.ReadLimit)
+	return c, nil
+}
+
 func readHLPublicTrades(ctx context.Context, pubURL, symbol string, tracker *benchTracker) error {
-	c, _, err := websocket.Dial(ctx, pubURL, nil)
+	c, err := dialPublic(ctx, pubURL)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = c.CloseNow() }()
-	c.SetReadLimit(client.ReadLimit)
 
 	sub, err := json.Marshal(map[string]any{
 		"method": "subscribe",
@@ -320,25 +364,55 @@ func readHLPublicTrades(ctx context.Context, pubURL, symbol string, tracker *ben
 	if err := c.Write(ctx, websocket.MessageText, sub); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go pingHL(ctx, c, hlPingInterval)
 
-	var env struct {
-		Data []struct {
-			TID uint64 `json:"tid"`
-		} `json:"data"`
+	var trades []struct {
+		TID uint64 `json:"tid"`
 	}
+	snapshot := true
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
 			return err
 		}
 		now := time.Now().UnixNano()
-		env.Data = env.Data[:0]
-		if json.Unmarshal(data, &env) != nil {
+		var msg struct {
+			Channel string          `json:"channel"`
+			Data    json.RawMessage `json:"data"`
+		}
+		if json.Unmarshal(data, &msg) != nil || msg.Channel != "trades" {
 			continue
 		}
-		for _, tr := range env.Data {
+		// The first batch is recent history, not live arrivals.
+		if snapshot {
+			snapshot = false
+			tracker.markLive(sidePublic)
+			continue
+		}
+		trades = trades[:0]
+		if json.Unmarshal(msg.Data, &trades) != nil {
+			continue
+		}
+		for _, tr := range trades {
 			if tr.TID != 0 {
 				tracker.recordPublic(tr.TID, now)
+			}
+		}
+	}
+}
+
+func pingHL(ctx context.Context, c *websocket.Conn, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if c.Write(ctx, websocket.MessageText, []byte(`{"method":"ping"}`)) != nil {
+				return
 			}
 		}
 	}
@@ -350,53 +424,32 @@ func raceRobinhood(
 	samples int,
 	duration time.Duration,
 ) (benchSummary, error) {
-	raceCtx, cancel := context.WithTimeout(ctx, duration)
-	defer cancel()
-
 	tracker := newBenchTracker(feedRH, metro, "", samples)
-	go func() {
-		select {
-		case <-tracker.done:
-			cancel()
-		case <-raceCtx.Done():
-		}
-	}()
-
-	var (
-		wg     sync.WaitGroup
-		optErr error
-		pubErr error
-		start  = time.Now()
+	start := time.Now()
+	optErr, pubErr := raceSides(ctx, duration, tracker.done,
+		func(ctx context.Context) error {
+			c, err := client.Dial(ctx, optURL, key)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = c.CloseNow() }()
+			tracker.markLive(sideOptimum)
+			return readRHStream(ctx, c, tracker.recordOptimum, tracker.recordLag)
+		},
+		func(ctx context.Context) error {
+			c, err := dialPublic(ctx, pubURL)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = c.CloseNow() }()
+			tracker.markLive(sidePublic)
+			return readRHStream(ctx, c, tracker.recordPublic, nil)
+		},
 	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		c, err := client.Dial(raceCtx, optURL, key)
-		if err != nil {
-			optErr = err
-			return
-		}
-		defer func() { _ = c.CloseNow() }()
-		optErr = readRHStream(raceCtx, c, tracker.recordOptimum, tracker.recordLag)
-	}()
-	go func() {
-		defer wg.Done()
-		c, _, err := websocket.Dial(raceCtx, pubURL, nil)
-		if err != nil {
-			pubErr = err
-			return
-		}
-		defer func() { _ = c.CloseNow() }()
-		c.SetReadLimit(client.ReadLimit)
-		pubErr = readRHStream(raceCtx, c, tracker.recordPublic, nil)
-	}()
-
-	wg.Wait()
-	elapsed := time.Since(start)
 	if isFatalAuthErr(optErr) {
 		return benchSummary{}, optErr
 	}
-	return tracker.summarize(benchLabel(feedRH), optURL, pubURL, elapsed, optErr, pubErr), nil
+	return tracker.summarize(benchLabel(feedRH), optURL, pubURL, time.Since(start), time.Now().UnixNano(), optErr, pubErr), nil
 }
 
 func readRHStream(ctx context.Context, c *websocket.Conn, record func(uint64, int64), onLag func()) error {
