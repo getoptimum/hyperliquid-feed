@@ -56,7 +56,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	o := &options{}
 	var feeds, symbols, chans string
 	fs.StringVar(&feeds, "feed", "mbo", "comma-separated feeds: mbo or tob (Hyperliquid, channel 1), "+
-		"mbo-xyz or tob-xyz (trade.xyz, channel 2), mbo-hip4 or tob-hip4 (HIP-4 outcome markets, channel 3)")
+		"mbo-xyz or tob-xyz (trade.xyz, channel 2), mbo-hip4 or tob-hip4 (HIP-4 outcome markets, channel 3; early access)")
 	fs.StringVar(&o.metro, "metro", "", "endpoint metro: nrt, iad or cmh (required; lhr is not generally available, and region-locked keys must include London to use it)")
 	fs.StringVar(&o.keyFile, "key-file", "", "file holding the feed key (required)")
 	fs.StringVar(&o.mode, "mode", "events", "events (every message), book (rebuilt books, MBO feeds only) or channels (typed JSON messages: l4BookUpdates, trades, l2Book, bbo)")

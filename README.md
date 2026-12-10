@@ -11,6 +11,8 @@ Client library and command-line tool for Optimum's Hyperliquid market data feeds
 | **Market by order** (`hl-mbo-hip4`) | HIP-4 outcome markets (channel 3) | the same per outcome side (`#N`): each side's own book |
 | **Top of book** (`hl-tob-hip4`) | HIP-4 outcome markets (channel 3) | the merged best bid and offer a taker trades against, and trades |
 
+**The HIP-4 feeds are in early access.** They are not generally available; ask your Optimum contact for access.
+
 **trade.xyz has its own feeds.** Until 2026-12-03 `hl-mbo` and `hl-tob` carried both channels; from then on they
 carry channel 1 only. Subscribe to `hl-mbo-xyz` or `hl-tob-xyz` for trade.xyz. Frames, magics, channel IDs and
 Sequence Numbers are the same on the new feeds. If a channel 2 frame ever arrives on both, `hlfeed` and
@@ -47,6 +49,8 @@ Every feed is at `wss://turbo-<metro>.getoptimum.io/<feed>`, for example
 | Washington, D.C. (`iad`) | Americas | `hl-mbo`, `hl-tob`, `hl-mbo-xyz`, `hl-tob-xyz`, `hl-mbo-hip4`, `hl-tob-hip4` |
 | Columbus, Ohio (`cmh`) | Americas | `hl-mbo`, `hl-tob`, `hl-mbo-xyz`, `hl-tob-xyz`, `hl-mbo-hip4`, `hl-tob-hip4` |
 
+The HIP-4 feeds are in early access: your key must be enabled for them, whatever its region.
+
 Use the metro closest to you that your key's region covers. A London metro (`lhr`) also exists but is not
 generally available: no plan lists it. Global keys work there; a region-locked key must include London. The
 key is sent as the websocket subprotocol `bearer.<key>`.
@@ -70,7 +74,7 @@ hlfeed -feed mbo -metro cmh -key-file ~/.config/hlfeed.key -mode book -symbols B
 # Best bid and offer
 hlfeed -feed tob -metro cmh -key-file ~/.config/hlfeed.key
 
-# HIP-4 outcome markets as channel messages (l4BookSnapshot, l4BookUpdates, trades, bbo)
+# HIP-4 outcome markets (early access) as channel messages (l4BookSnapshot, l4BookUpdates, trades, bbo)
 hlfeed -feed mbo-hip4,tob-hip4 -metro cmh -key-file ~/.config/hlfeed.key -mode channels
 
 # Hyperliquid and trade.xyz books in one stream, with one key
