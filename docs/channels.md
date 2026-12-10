@@ -20,8 +20,9 @@ the MBO feed and `bbo` from the TOB feed, which for HIP-4 is the merged book.
 
 With `-replay` (the default), an MBO feed with `l4BookUpdates` selected gets every book's `l4BookSnapshot` right
 after connecting, from the relay's replay of the feed's recent messages. A relay without replay ignores the
-request, and the snapshots come with its next snapshot cycle. TOB feeds have no book snapshots. Replayed trades
-from before `hlfeed` started are not printed: the `trades` channel carries only new ones.
+request; a book's `l4BookSnapshot` then waits for both its next snapshot (up to 15 s) and its definition
+(up to 30 s). TOB feeds have no book snapshots. Replayed trades from before `hlfeed` started are not printed: the
+`trades` channel carries only new ones.
 
 ## Messages
 
