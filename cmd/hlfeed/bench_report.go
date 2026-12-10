@@ -46,8 +46,8 @@ func writeBenchReport(w io.Writer, summaries []benchSummary, brief bool, htmlPat
 		bar := renderBar(math.Max(0, s.MedianLeadMs), maxLead, 22)
 		fmt.Fprintf(w, "  %-24s %s %+7.1fms %6.1f%% %7.1f%%\n",
 			name, bar, s.MedianLeadMs, s.FirstPct, s.OptimumLatePct)
-		fmt.Fprintf(w, "    %d matched · p05 %+.1fms · p95 %+.1fms · %s · ◂ later  0  earlier ▸\n",
-			s.Matched, s.P05LeadMs, s.P95LeadMs, s.Sparkline)
+		fmt.Fprintf(w, "    %d matched (%d public msgs) · p05 %+.1fms · p95 %+.1fms · "+sparkLegend+"\n",
+			s.Matched, s.PublicMsgs, s.P05LeadMs, s.P95LeadMs, s.Sparkline)
 	}
 
 	fmt.Fprintln(w)
@@ -67,40 +67,61 @@ func writeBenchReport(w io.Writer, summaries []benchSummary, brief bool, htmlPat
 }
 
 func writeBenchVerdict(w io.Writer, s *benchSummary) {
-	if s.Matched == 0 {
+	switch {
+	case s.Matched == 0:
 		fmt.Fprintf(w, "  !  %s (%s): 0 matched events (optimum=%d public=%d)\n",
 			s.Label, s.Metro, s.OptimumTotal, s.PublicTotal)
-		return
-	}
-	if s.MedianLeadMs >= 0 {
+	case s.MedianLeadMs >= 0:
 		fmt.Fprintf(w, "  ✓  %s (%s): Optimum led public by %+.1f ms median (%.1f%% first, %d matched)\n",
 			s.Label, s.Metro, s.MedianLeadMs, s.FirstPct, s.Matched)
-	} else {
+	default:
 		fmt.Fprintf(w, "  !  %s (%s): public led Optimum by %.1f ms median (%.1f%% first, %d matched)\n",
 			s.Label, s.Metro, -s.MedianLeadMs, s.FirstPct, s.Matched)
 	}
-	if s.Feed == feedRH && s.OptimumTotal > 0 && s.PublicTotal < s.OptimumTotal {
-		missedPct := 100 * float64(s.OptimumTotal-s.PublicTotal) / float64(s.OptimumTotal)
-		if missedPct >= 5 {
-			fmt.Fprintf(w, "  !  Official Robinhood feed saw %.0f%% fewer blocks than Optimum (%d vs %d)\n",
-				missedPct, s.PublicTotal, s.OptimumTotal)
+	if s.Settled > 0 {
+		mark := "·"
+		if s.OptimumMissed+s.PublicMissed > 0 {
+			mark = "!"
 		}
+		fmt.Fprintf(w, "  %s  %s (%s): %s\n", mark, s.Label, s.Metro, coverage(s))
+	}
+	if s.OptimumErr != "" || s.PublicErr != "" {
+		fmt.Fprintf(w, "  !  %s (%s): race ended early (%s)\n", s.Label, s.Metro, sideErrs(s))
 	}
 	if s.OptimumLag > 0 {
 		fmt.Fprintf(w, "  !  %s (%s): %d lag notice(s) received from Optimum\n", s.Label, s.Metro, s.OptimumLag)
 	}
 }
 
+func coverage(s *benchSummary) string {
+	return fmt.Sprintf("Optimum delivered %.1f%%, public %.1f%% of %d events (missed %d and %d)",
+		s.OptimumPct(), s.PublicPct(), s.Settled, s.OptimumMissed, s.PublicMissed)
+}
+
+func sideErrs(s *benchSummary) string {
+	var errs []string
+	if s.OptimumErr != "" {
+		errs = append(errs, "optimum: "+s.OptimumErr)
+	}
+	if s.PublicErr != "" {
+		errs = append(errs, "public: "+s.PublicErr)
+	}
+	return strings.Join(errs, "; ")
+}
+
 func writeBenchBrief(w io.Writer, summaries []benchSummary) {
 	for i := range summaries {
 		s := &summaries[i]
 		if s.Matched == 0 {
-			fmt.Fprintf(w, "%-10s %-3s no matched events (optimum=%d public=%d)\n",
-				s.Feed, s.Metro, s.OptimumTotal, s.PublicTotal)
-			continue
+			fmt.Fprintf(w, "%-10s %-3s no matched events (optimum=%d public=%d)", s.Feed, s.Metro, s.OptimumTotal, s.PublicTotal)
+		} else {
+			fmt.Fprintf(w, "%-10s %-3s %+7.1f ms median  (%.1f%% first, p95 %+.1f ms, %d matched, coverage %.1f%%/%.1f%%)",
+				s.Feed, s.Metro, s.MedianLeadMs, s.FirstPct, s.P95LeadMs, s.Matched, s.OptimumPct(), s.PublicPct())
 		}
-		fmt.Fprintf(w, "%-10s %-3s %+7.1f ms median  (%.1f%% first, p95 %+.1f ms, %d matched)\n",
-			s.Feed, s.Metro, s.MedianLeadMs, s.FirstPct, s.P95LeadMs, s.Matched)
+		if e := sideErrs(s); e != "" {
+			fmt.Fprintf(w, "  ended early: %s", e)
+		}
+		fmt.Fprintln(w)
 	}
 }
 
@@ -170,7 +191,8 @@ var benchHTMLTmpl = template.Must(template.New("report").Parse(`<!doctype html>
         <th class="num">p05</th>
         <th class="num">p95</th>
         <th class="num">First</th>
-        <th>Distribution</th>
+        <th class="num">Coverage (Optimum / public)</th>
+        <th>Distribution (≤-200 to ≥+400 ms)</th>
       </tr>
     </thead>
     <tbody>
@@ -178,13 +200,24 @@ var benchHTMLTmpl = template.Must(template.New("report").Parse(`<!doctype html>
       <tr>
         <td>{{.Label}}</td>
         <td><code>{{.Metro}}</code></td>
-        <td class="num">{{.Matched}}</td>
+        <td class="num">{{.Matched}} ({{.PublicMsgs}} msgs)</td>
+        {{- if .Matched}}
         <td class="num lead">{{printf "%+.1f ms" .MedianLeadMs}}</td>
         <td class="num">{{printf "%+.1f ms" .P05LeadMs}}</td>
         <td class="num">{{printf "%+.1f ms" .P95LeadMs}}</td>
         <td class="num">{{printf "%.1f%%" .FirstPct}}</td>
+        {{- else}}
+        <td class="num" colspan="4">no matched events</td>
+        {{- end}}
+        <td class="num">{{if .Settled}}{{printf "%.1f%% / %.1f%%" .OptimumPct .PublicPct}} of {{.Settled}}{{else}}–{{end}}</td>
         <td><code>{{.Sparkline}}</code></td>
       </tr>
+      {{- with .OptimumErr}}
+      <tr><td colspan="9">Ended early, Optimum: <code>{{.}}</code></td></tr>
+      {{- end}}
+      {{- with .PublicErr}}
+      <tr><td colspan="9">Ended early, public: <code>{{.}}</code></td></tr>
+      {{- end}}
     {{- end}}
     </tbody>
   </table>
