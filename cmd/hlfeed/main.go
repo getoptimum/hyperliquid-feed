@@ -127,6 +127,14 @@ func channelSelection(v string, feeds []string) (map[string]bool, error) {
 		}
 		sel[t] = true
 	}
+	// l4BookUpdates and l2Book come from rebuilt books, which only an MBO feed has; with a mix they cover its channels.
+	if !slices.ContainsFunc(feeds, func(f string) bool { return !client.IsTOB(f) }) {
+		for _, t := range []string{"l4BookUpdates", "l2Book"} {
+			if sel[t] {
+				return nil, fmt.Errorf("-channels %s needs an MBO feed in -feed", t)
+			}
+		}
+	}
 	return sel, nil
 }
 

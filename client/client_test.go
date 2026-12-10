@@ -380,8 +380,13 @@ func TestReplayDropsWhatWasDelivered(t *testing.T) {
 	for st.Late.Load() < 2*uint64(len(frames)) && ctx.Err() == nil { // two reconnects' worth of repeats
 		time.Sleep(time.Millisecond)
 	}
+	if ctx.Err() != nil {
+		t.Fatalf("reconnects did not replay: late %d, want %d", st.Late.Load(), 2*len(frames))
+	}
 	cancel()
-	<-done
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Subscribe = %v, want context.Canceled", err)
+	}
 	if n := got.Load(); n != int64(len(frames)) {
 		t.Fatalf("%d frames delivered across sessions, want each once (%d); late %d", n, len(frames), st.Late.Load())
 	}
