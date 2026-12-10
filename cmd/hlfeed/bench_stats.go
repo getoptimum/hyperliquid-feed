@@ -120,6 +120,12 @@ func (t *benchTracker) markLive(side int) {
 	t.mu.Unlock()
 }
 
+func (t *benchTracker) isLive(side int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.live[side]
+}
+
 func (t *benchTracker) recordOptimum(id uint64, ns int64) { t.record(sideOptimum, id, ns) }
 func (t *benchTracker) recordPublic(id uint64, ns int64)  { t.record(sidePublic, id, ns) }
 

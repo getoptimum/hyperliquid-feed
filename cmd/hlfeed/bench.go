@@ -121,7 +121,8 @@ func bench(ctx context.Context, o *benchOptions, urls []string, key string, stdo
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	summaries := make([]benchSummary, 0, len(o.feeds))
 	var fatal error
-	for i, feed := range o.feeds {
+	for i, url := range urls {
+		feed := o.feeds[i]
 		if ctx.Err() != nil {
 			break
 		}
@@ -135,9 +136,9 @@ func bench(ctx context.Context, o *benchOptions, urls []string, key string, stdo
 		var summary benchSummary
 		var err error
 		if feed == feedRH {
-			summary, err = raceRobinhood(ctx, urls[i], o.rhPublicURL, key, metro, o.samples, o.duration)
+			summary, err = raceRobinhood(ctx, url, o.rhPublicURL, key, metro, o.samples, o.duration)
 		} else {
-			summary, err = raceHyperliquid(ctx, feed, urls[i], o.hlPublicURL, key, metro, symbol, o.samples, o.duration, log)
+			summary, err = raceHyperliquid(ctx, feed, url, o.hlPublicURL, key, metro, symbol, o.samples, o.duration, log)
 		}
 		if err != nil {
 			fatal = fmt.Errorf("feed %s: %w", feed, err)
@@ -146,18 +147,21 @@ func bench(ctx context.Context, o *benchOptions, urls []string, key string, stdo
 		summaries = append(summaries, summary)
 	}
 
-	if o.htmlPath != "" {
-		if err := writeBenchHTML(o.htmlPath, summaries); err != nil {
-			return errors.Join(fatal, fmt.Errorf("write html report: %w", err))
+	// A failed write must not cost the terminal report, nor leave it pointing at a missing file.
+	var htmlErr, rawErr error
+	htmlPath, rawPath := o.htmlPath, o.rawPath
+	if htmlPath != "" {
+		if err := writeBenchHTML(htmlPath, summaries); err != nil {
+			htmlErr, htmlPath = fmt.Errorf("write html report: %w", err), ""
 		}
 	}
-	if o.rawPath != "" {
-		if err := writeBenchRaw(o.rawPath, summaries); err != nil {
-			return errors.Join(fatal, fmt.Errorf("write raw data: %w", err))
+	if rawPath != "" {
+		if err := writeBenchRaw(rawPath, summaries); err != nil {
+			rawErr, rawPath = fmt.Errorf("write raw data: %w", err), ""
 		}
 	}
-	writeBenchReport(stdout, summaries, o.brief, o.htmlPath, o.rawPath)
-	return errors.Join(fatal, benchErr(summaries))
+	writeBenchReport(stdout, summaries, o.brief, htmlPath, rawPath)
+	return errors.Join(fatal, htmlErr, rawErr, benchErr(summaries))
 }
 
 // benchErr fails the run for each race that lost a connection before matching anything.
@@ -342,7 +346,10 @@ func recordOptimumTrades(
 			}
 		case wire.TypeTrade:
 			if tr, err := wire.DecodeTrade(msg); err == nil {
-				if symbolsByID[instKey{h.ChannelID, tr.InstrumentID}] == symbol {
+				// Until symbol's definition arrives, unknown trades may be its own: recording them keeps
+				// public's later copies from counting as Optimum misses. HL trade IDs are global.
+				sym, known := symbolsByID[instKey{h.ChannelID, tr.InstrumentID}]
+				if sym == symbol || !known && !tracker.isLive(sideOptimum) {
 					tracker.recordOptimum(tr.TradeID, now)
 				}
 			}
@@ -411,20 +418,18 @@ func readHLPublicTrades(ctx context.Context, pubURL, symbol string, tracker *ben
 		if json.Unmarshal(data, &msg) != nil || msg.Channel != "trades" {
 			continue
 		}
-		// The first batch is recent history, not live arrivals.
+		trades = trades[:0]
+		if json.Unmarshal(msg.Data, &trades) == nil {
+			for _, tr := range trades {
+				if tr.TID != 0 {
+					tracker.recordPublic(tr.TID, now)
+				}
+			}
+		}
+		// The first batch is recent history: recorded before going live, its trades stay uncounted.
 		if snapshot {
 			snapshot = false
 			tracker.markLive(sidePublic)
-			continue
-		}
-		trades = trades[:0]
-		if json.Unmarshal(msg.Data, &trades) != nil {
-			continue
-		}
-		for _, tr := range trades {
-			if tr.TID != 0 {
-				tracker.recordPublic(tr.TID, now)
-			}
 		}
 	}
 }

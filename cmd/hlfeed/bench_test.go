@@ -203,6 +203,31 @@ func TestBenchTrackerSkipsSequencedBacklog(t *testing.T) {
 	}
 }
 
+// A trade Optimum delivered before the symbol's definition is not an Optimum miss when public delivers it later.
+func TestBenchOptimumWarmUpIsNotAMiss(t *testing.T) {
+	const sec = int64(time.Second)
+	tr := newBenchTracker("tob", "nrt", "BTC", 0)
+	tr.markLive(sidePublic)
+	ref := wiretest.NewFrameWriter(1, wire.PortRefdata)
+	ref.Magic = wire.MagicTOB
+	mkt := wiretest.NewFrameWriter(1, wire.PortMktdata)
+	mkt.Magic = wire.MagicTOB
+	symbolsByID := map[instKey]string{}
+	optimum := func(frame []byte, ns int64) {
+		recordOptimumTrades(wire.MagicTOB, frame, ns, "BTC", symbolsByID, tr)
+	}
+	optimum(mkt.Frame(wire.Trade{InstrumentID: 0, TradeID: 7}), 1*sec)
+	optimum(ref.Frame(btc(0, "BTC"), btc(1, "ETH")), 1*sec+1)
+	tr.recordPublic(7, 1*sec+2)
+	optimum(mkt.Frame(wire.Trade{InstrumentID: 1, TradeID: 9}), 2*sec) // ETH
+	optimum(mkt.Frame(wire.Trade{InstrumentID: 0, TradeID: 8}), 2*sec)
+	tr.recordPublic(8, 2*sec+1)
+	s := tr.summarize("", "", "", 0, 20*sec, nil, nil)
+	if s.Matched != 1 || s.Settled != 1 || s.OptimumMissed != 0 || s.PublicMissed != 0 {
+		t.Fatalf("matched %d settled %d missed %d/%d, want 1, 1, 0/0", s.Matched, s.Settled, s.OptimumMissed, s.PublicMissed)
+	}
+}
+
 func TestBenchTrackerCountsPublicMessages(t *testing.T) {
 	tr := newBenchTracker("tob", "nrt", "BTC", 0)
 	tr.markLive(sideOptimum)
@@ -474,6 +499,69 @@ func TestHLPublicPings(t *testing.T) {
 	case <-pinged:
 	default:
 		t.Fatal("no ping sent to the public feed")
+	}
+}
+
+// A trade in public's snapshot that Optimum delivers after public is live is not a public miss.
+func TestHLPublicSnapshotIsNotAMiss(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		if _, _, err := c.Read(r.Context()); err != nil {
+			return
+		}
+		for _, m := range []string{
+			`{"channel":"trades","data":[{"coin":"BTC","tid":100}]}`,
+			`{"channel":"trades","data":[{"coin":"BTC","tid":101}]}`,
+		} {
+			if c.Write(r.Context(), websocket.MessageText, []byte(m)) != nil {
+				return
+			}
+		}
+		_ = c.Close(websocket.StatusNormalClosure, "")
+	}))
+	t.Cleanup(srv.Close)
+
+	tr := newBenchTracker("tob", "iad", "BTC", 0)
+	tr.markLive(sideOptimum)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = readHLPublicTrades(ctx, wsURL(srv), "BTC", tr)
+	now := time.Now().UnixNano()
+	tr.recordOptimum(100, now)
+	tr.recordOptimum(101, now)
+	s := tr.summarize("", "", "", 0, now+int64(time.Minute/2), nil, nil)
+	if s.Matched != 1 || s.Settled != 1 || s.PublicMissed != 0 {
+		t.Fatalf("matched %d settled %d public missed %d, want 1, 1, 0", s.Matched, s.Settled, s.PublicMissed)
+	}
+}
+
+// A failed report file must not discard the terminal report or the other file.
+func TestBenchReportsOnWriteError(t *testing.T) {
+	optURL, pubURL := hlMocks(t)
+	dir := t.TempDir()
+	o := &benchOptions{
+		feeds: []string{"tob"}, metro: "iad", samples: 2, duration: 5 * time.Second, hlPublicURL: pubURL,
+		htmlPath: dir, rawPath: filepath.Join(dir, "r.jsonl"), // a directory cannot be created as a file
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	err := bench(ctx, o, []string{optURL}, "k", &out, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "write html report") {
+		t.Fatalf("bench = %v, want the html write error", err)
+	}
+	if !strings.Contains(out.String(), "Hyperliquid TOB (iad): Optimum led public") {
+		t.Fatalf("race not reported:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "Full report") || !strings.Contains(out.String(), o.rawPath) {
+		t.Fatalf("footer should list only the raw file:\n%s", out.String())
+	}
+	if _, err := os.Stat(o.rawPath); err != nil {
+		t.Fatalf("raw file not written: %v", err)
 	}
 }
 
