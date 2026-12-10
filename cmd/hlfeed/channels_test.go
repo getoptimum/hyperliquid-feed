@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/getoptimum/hyperliquid-feed/internal/wiretest"
 	"github.com/getoptimum/hyperliquid-feed/wire"
@@ -69,9 +68,17 @@ func TestChannelsFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"-channels", "trades"},
 		{"-mode", "channels", "-replay=false", "-channels", "l4Book"},
+		{"-feed", "tob", "-mode", "channels", "-channels", "l2Book"}, // no MBO feed has books
+		{"-feed", "tob-hip4", "-mode", "channels", "-channels", "trades,l4BookUpdates"},
 	} {
 		if _, err := parseFlags(append([]string{"-metro", "cmh", "-key-file", "k"}, args...), nil); err == nil {
 			t.Errorf("%v accepted", args)
+		}
+	}
+	for _, feeds := range []string{"tob-hip4", "mbo,tob", "mbo,tob-hip4"} { // TOB feeds keep trades and bbo; a mix keeps books
+		chans := map[string]string{"tob-hip4": "bbo,trades", "mbo,tob": "l2Book,bbo", "mbo,tob-hip4": "l4BookUpdates,l2Book,bbo,trades"}[feeds]
+		if _, err := parseFlags([]string{"-metro", "cmh", "-key-file", "k", "-feed", feeds, "-mode", "channels", "-channels", chans}, nil); err != nil {
+			t.Errorf("-feed %s -channels %s: %v", feeds, chans, err)
 		}
 	}
 	if got := hlNum(int64(100_000_000), -8); got != "1.0" {
@@ -179,9 +186,10 @@ func TestChannelsSkipsReplayedTrades(t *testing.T) {
 	h := newHarness(t, "-feed", "tob-hip4", "-mode", "channels")
 	d := hip4Def(10, "#10")
 	h.send(wire.PortRefdata, d)
-	now := uint64(time.Now().UnixNano())
+	const since = uint64(1_700_000_000_000_000_000)
+	h.cm().since = since
 	h.send(wire.PortMktdata,
-		wire.Trade{InstrumentID: 10, TradeID: 1, TradePrice: 50_000_000, TradeQuantity: 1, SourceTimestamp: now - 10e9},
-		wire.Trade{InstrumentID: 10, TradeID: 2, TradePrice: 50_000_000, TradeQuantity: 1, SourceTimestamp: now + 1e9})
-	h.want(fmt.Sprintf(`{"type":"trades","channel":"trades","seq":1,"cursor":"0","trades":[{"coin":"#10","side":"B","px":"0.5","sz":"1.0","hash":null,"time":%d,"tid":2,"users":null}]}`, (now+1e9)/1e6))
+		wire.Trade{InstrumentID: 10, TradeID: 1, TradePrice: 50_000_000, TradeQuantity: 1, SourceTimestamp: since - 1},
+		wire.Trade{InstrumentID: 10, TradeID: 2, TradePrice: 50_000_000, TradeQuantity: 1, SourceTimestamp: since})
+	h.want(fmt.Sprintf(`{"type":"trades","channel":"trades","seq":1,"cursor":"0","trades":[{"coin":"#10","side":"B","px":"0.5","sz":"1.0","hash":null,"time":%d,"tid":2,"users":null}]}`, since/1e6))
 }

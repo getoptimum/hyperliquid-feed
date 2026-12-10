@@ -5,9 +5,11 @@
 ## Conventions
 
 - `channel` is 1 for Hyperliquid perpetuals (feeds `mbo`, `tob`), 2 for trade.xyz perpetuals (feeds
-  `mbo-xyz`, `tob-xyz`) and 3 for HIP-4 outcome markets (feeds `mbo-hip4`, `tob-hip4`, symbols `#N`). With several `-feed`s, every feed prints to the same stream and `channel` tells
-  them apart; a frame two feeds both carry prints once. `instrument_id` is the coin's index in its dex's
-  `meta` universe; key instruments by (`channel`, `instrument_id`) or by `symbol`.
+  `mbo-xyz`, `tob-xyz`) and 3 for HIP-4 outcome markets (feeds `mbo-hip4`, `tob-hip4`, symbols `#N`). With
+  several `-feed`s, every feed prints to the same stream and `channel` tells them apart; a frame two feeds both
+  carry prints once. On channels 1 and 2 `instrument_id` is the coin's index in its dex's `meta` universe; on
+  channel 3 it is `10 x outcome + side`, the `N` of `#N`. Key instruments by (`channel`, `instrument_id`) or by
+  `symbol`.
 - Prices and quantities are exact decimal strings (`"97000.5"`), with as many decimals as the instrument's
   exponent. Parse them as decimals, not floats, if exactness matters.
 - `ts` is ns since the Unix epoch. `order_id` and `trade_id` are unsigned 64-bit integers, and `trade_id` can

@@ -11,16 +11,17 @@ hlfeed -feed mbo-hip4 -metro cmh -key-file ~/.config/hlfeed.key -mode channels -
 ```
 
 `-channels` picks the message types, of `l4BookUpdates`, `trades`, `l2Book` and `bbo`. The default is
-`l4BookUpdates,trades` for MBO feeds and `bbo,trades` for TOB feeds. `l2Book` of an MBO feed comes from its
-rebuilt books with `-depth` levels per side, and so does its `bbo` when `-channels` names it. `-symbols` filters
-by coin.
+`l4BookUpdates,trades` for MBO feeds and `bbo,trades` for TOB feeds. `l2Book` of an MBO feed comes from its rebuilt
+books with `-depth` levels per side, and so does its `bbo` when `-channels` names it. `l4BookUpdates` and `l2Book`
+cover only the channels that have an MBO feed, and need at least one. `-symbols` filters by coin.
 
 With an MBO and a TOB feed of the same market (`mbo-hip4,tob-hip4`), each message prints once: trades come from
 the MBO feed and `bbo` from the TOB feed, which for HIP-4 is the merged book.
 
-With `-replay` (the default) every book's `l4BookSnapshot` arrives right after connecting, from the relay's
-replay of the feed's recent messages. Replayed trades from before `hlfeed` started are not printed: the `trades`
-channel carries only new ones.
+With `-replay` (the default), an MBO feed with `l4BookUpdates` selected gets every book's `l4BookSnapshot` right
+after connecting, from the relay's replay of the feed's recent messages. A relay without replay ignores the
+request, and the snapshots come with its next snapshot cycle. TOB feeds have no book snapshots. Replayed trades
+from before `hlfeed` started are not printed: the `trades` channel carries only new ones.
 
 ## Messages
 

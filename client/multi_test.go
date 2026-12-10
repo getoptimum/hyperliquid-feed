@@ -117,3 +117,37 @@ func TestDedupKeys(t *testing.T) {
 		t.Fatal("an unparsable frame was dropped; Subscribe passes those through")
 	}
 }
+
+// A reconnect's replay can start more than lateWindow behind what was delivered; those frames were sent
+// earlier, so they stay dropped. A frame as far behind but sent later is a renumbered stream.
+func TestDedupReplayBeyondLateWindow(t *testing.T) {
+	frame := func(seq, sendTs uint64) []byte {
+		f := wiretest.NewFrameWriter(1, wire.PortMktdata).Frame(wire.Heartbeat{})
+		h, _, err := wire.ParseFrame(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Seq, h.SendTsNs = seq, sendTs
+		wiretest.PutFrameHeader(wire.MagicMBO, f, h)
+		return f
+	}
+	const hwm = 3 * lateWindow
+	d := newDedup()
+	if d.seen(wire.PortMktdata, frame(hwm, 1_000)) {
+		t.Fatal("first frame dropped")
+	}
+	for _, seq := range []uint64{100, lateWindow, hwm - 1, hwm} { // the replay, sent before the mark
+		if !d.seen(wire.PortMktdata, frame(seq, 500+seq%500)) {
+			t.Fatalf("replayed seq %d delivered again", seq)
+		}
+	}
+	if d.seen(wire.PortMktdata, frame(hwm+1, 1_001)) {
+		t.Fatal("the next new frame was dropped")
+	}
+	if d.seen(wire.PortMktdata, frame(5, 2_000)) {
+		t.Fatal("a renumbered stream, sent later, was dropped")
+	}
+	if !d.seen(wire.PortMktdata, frame(5, 2_000)) {
+		t.Fatal("the renumbered stream's frame was delivered twice")
+	}
+}
