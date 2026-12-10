@@ -228,8 +228,10 @@ func raceHyperliquid(
 
 	optErr, pubErr := raceSides(ctx, duration, tracker.done,
 		func(ctx context.Context) error {
-			return client.Subscribe(ctx, client.Options{
-				URL: optURL, Key: key, Stats: &stats, Logger: log,
+			ctx, fail := context.WithCancelCause(ctx)
+			defer fail(nil)
+			err := client.Subscribe(ctx, client.Options{
+				URL: optURL, Key: key, Stats: &stats, Logger: slog.New(failFastHandler{log.Handler(), fail}),
 				// Holding a frame for a gap would delay its arrival stamp; the tracker drops repeats itself.
 				ReorderWait: -1,
 				OnFrame: func(port wire.Port, frame []byte) error {
@@ -241,6 +243,10 @@ func raceHyperliquid(
 					return nil
 				},
 			})
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
+			}
+			return err
 		},
 		func(ctx context.Context) error { return readHLPublicTrades(ctx, pubURL, symbol, tracker) },
 	)
@@ -251,6 +257,26 @@ func raceHyperliquid(
 		return benchSummary{}, optErr
 	}
 	return tracker.summarize(benchLabel(feed), optURL, pubURL, time.Since(start), time.Now().UnixNano(), optErr, pubErr), nil
+}
+
+// failFastHandler ends the Optimum side at its first lost session, as on rh: Subscribe would retry it
+// and give the reason only in this Warn record.
+type failFastHandler struct {
+	slog.Handler
+	fail context.CancelCauseFunc
+}
+
+func (h failFastHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelWarn {
+		r.Attrs(func(a slog.Attr) bool {
+			err, ok := a.Value.Any().(error)
+			if ok {
+				h.fail(err)
+			}
+			return !ok
+		})
+	}
+	return h.Handler.Handle(ctx, r)
 }
 
 // raceSides runs both readers until duration, done, or ctx ends. A reader that fails ends the race so a
@@ -425,6 +451,7 @@ func raceRobinhood(
 	duration time.Duration,
 ) (benchSummary, error) {
 	tracker := newBenchTracker(feedRH, metro, "", samples)
+	tracker.sequenced = true
 	start := time.Now()
 	optErr, pubErr := raceSides(ctx, duration, tracker.done,
 		func(ctx context.Context) error {

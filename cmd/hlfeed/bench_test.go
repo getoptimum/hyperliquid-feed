@@ -148,8 +148,8 @@ func TestBenchTrackerCoverage(t *testing.T) {
 	tr.recordOptimum(3, 2*sec)
 	tr.recordPublic(3, 2*sec+1)
 	tr.recordOptimum(4, 20*sec) // expires 1 to 3
-	if len(tr.events) != 1 || len(tr.order) != 1 {
-		t.Fatalf("pending events = %d/%d, want 1", len(tr.events), len(tr.order))
+	if len(tr.order) != 1 {
+		t.Fatalf("pending events = %d, want 1", len(tr.order))
 	}
 	s := tr.summarize("", "", "", 0, 21*sec, nil, nil) // 4 is still in flight
 	if s.Settled != 3 || s.OptimumMissed != 1 || s.PublicMissed != 1 || s.Matched != 1 {
@@ -162,6 +162,44 @@ func TestBenchTrackerCoverage(t *testing.T) {
 	writeBenchReport(&out, []benchSummary{s}, false, "", "")
 	if !strings.Contains(out.String(), "Optimum delivered 66.7%, public 66.7% of 3 events") {
 		t.Fatalf("report lacks coverage:\n%s", out.String())
+	}
+}
+
+// An event delivered after it settled is neither a new event nor a miss for the side that was first.
+func TestBenchTrackerIgnoresLateArrivals(t *testing.T) {
+	const sec = int64(time.Second)
+	tr := newBenchTracker("tob", "nrt", "BTC", 0)
+	tr.markLive(sideOptimum)
+	tr.markLive(sidePublic)
+	tr.recordPublic(1, 1*sec)
+	tr.recordPublic(2, 12*sec) // settles 1 as an Optimum miss
+	tr.recordOptimum(1, 12*sec)
+	tr.recordPublic(3, 30*sec)
+	s := tr.summarize("", "", "", 0, 40*sec, nil, nil)
+	if s.Settled != 3 || s.OptimumMissed != 3 || s.PublicMissed != 0 || s.OptimumTotal != 0 {
+		t.Fatalf("settled %d missed %d/%d optimum seen %d, want 3, 3/0, 0", s.Settled, s.OptimumMissed, s.PublicMissed, s.OptimumTotal)
+	}
+	tr.recordPublic(4, 1*sec+int64(benchForgetAfter))
+	if len(tr.events) != 3 {
+		t.Fatalf("remembered events = %d, want 3 once 1 is forgotten", len(tr.events))
+	}
+}
+
+// On sequenced feeds, public's connect backlog from before Optimum's first ID is not counted.
+func TestBenchTrackerSkipsSequencedBacklog(t *testing.T) {
+	const sec = int64(time.Second)
+	tr := newBenchTracker(feedRH, "nrt", "", 0)
+	tr.sequenced = true
+	tr.markLive(sideOptimum)
+	tr.markLive(sidePublic)
+	tr.recordPublic(5, 1*sec) // backlog, before Optimum's first
+	tr.recordOptimum(7, 1*sec)
+	tr.recordPublic(6, 1*sec) // backlog, after it
+	tr.recordPublic(7, 2*sec)
+	s := tr.summarize("", "", "", 0, 30*sec, nil, nil)
+	if s.Matched != 1 || s.Settled != 1 || s.OptimumMissed != 0 || s.PublicTotal != 1 {
+		t.Fatalf("matched %d settled %d optimum missed %d public seen %d, want 1, 1, 0, 1",
+			s.Matched, s.Settled, s.OptimumMissed, s.PublicTotal)
 	}
 }
 
@@ -382,6 +420,23 @@ func TestRaceHyperliquidEndToEnd(t *testing.T) {
 	}
 }
 
+// Subscribe retries a failed Optimum session, so the race must end on it and report why.
+func TestRaceHyperliquidEndsWhenOptimumFails(t *testing.T) {
+	_, pubURL := hlMocks(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	start := time.Now()
+	summary, err := raceHyperliquid(context.Background(), "tob", feedServer(t, http.StatusBadGateway), pubURL, "k", "iad", "BTC", 2, 5*time.Second, log)
+	if err != nil {
+		t.Fatalf("raceHyperliquid: %v", err)
+	}
+	if time.Since(start) > 2*time.Second || !strings.Contains(summary.OptimumErr, "502") {
+		t.Fatalf("race took %v with Optimum error %q, want an early end with the 502", time.Since(start), summary.OptimumErr)
+	}
+	if err := benchErr([]benchSummary{summary}); err == nil {
+		t.Fatal("benchErr = nil, want the Optimum error")
+	}
+}
+
 func TestHLPublicPings(t *testing.T) {
 	old := hlPingInterval
 	hlPingInterval = 10 * time.Millisecond
@@ -474,7 +529,8 @@ func rhServer(t *testing.T, delay time.Duration, subproto string, ready chan str
 func TestRaceRobinhoodEndToEnd(t *testing.T) {
 	block := `{"version":1,"messages":[{"sequenceNumber":10},{"sequenceNumber":11}]}`
 	optURL := rhServer(t, 20*time.Millisecond, "bearer.k", nil, `{"type":"lag","missed":1}`, block)
-	pubURL := rhServer(t, 60*time.Millisecond, "", nil, block)
+	backlog := `{"version":1,"messages":[{"sequenceNumber":8},{"sequenceNumber":9}]}`
+	pubURL := rhServer(t, 60*time.Millisecond, "", nil, backlog, block)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -483,8 +539,9 @@ func TestRaceRobinhoodEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("raceRobinhood: %v", err)
 	}
-	if summary.Matched != 2 || summary.OptimumLag != 1 || summary.PublicErr != "" {
-		t.Fatalf("summary = matched %d lag %d public error %q, want 2, 1 and none", summary.Matched, summary.OptimumLag, summary.PublicErr)
+	if summary.Matched != 2 || summary.PublicTotal != 2 || summary.OptimumLag != 1 || summary.PublicErr != "" {
+		t.Fatalf("summary = matched %d public %d lag %d public error %q, want 2, 2 (no backlog), 1 and none",
+			summary.Matched, summary.PublicTotal, summary.OptimumLag, summary.PublicErr)
 	}
 	if summary.MedianLeadMs <= 0 {
 		t.Fatalf("median lead = %v ms, want > 0", summary.MedianLeadMs)

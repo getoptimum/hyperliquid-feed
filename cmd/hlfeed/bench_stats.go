@@ -68,12 +68,16 @@ const (
 // benchMissAfter is how long an event may wait for the other feed before that feed counts as missing it.
 const benchMissAfter = 10 * time.Second
 
+// benchForgetAfter is how long a settled event's ID is kept, so a late arrival is not taken for a new event.
+const benchForgetAfter = time.Minute
+
 type benchEvent struct {
 	id    uint64
 	first int64
 	at    [2]int64 // arrival per side, 0 until seen
 	// counted is false for events first seen before both sides were live: one side could not have seen them.
 	counted bool
+	settled bool
 }
 
 // benchTracker pairs event arrivals from Optimum and the public feed on one host clock.
@@ -87,11 +91,16 @@ type benchTracker struct {
 	mu      sync.Mutex
 	live    [2]bool
 	events  map[uint64]*benchEvent
-	order   []*benchEvent // by first arrival, for expiry
-	seen    [2]int
-	missed  [2]int
-	samples []benchSample
-	lag     int
+	order   []*benchEvent // pending, by first arrival, for expiry
+	settled []*benchEvent // by first arrival, until forgotten
+	// sequenced feeds number events contiguously: Optimum's first ID is where it joined, and lower
+	// public IDs are the relay's connect backlog, which Optimum never sends.
+	sequenced bool
+	floor     uint64
+	seen      [2]int
+	missed    [2]int
+	samples   []benchSample
+	lag       int
 }
 
 func newBenchTracker(feed, metro, symbol string, want int) *benchTracker {
@@ -118,13 +127,16 @@ func (t *benchTracker) record(side int, id uint64, ns int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.expireLocked(ns)
+	if t.sequenced && t.floor == 0 && side == sideOptimum {
+		t.setFloorLocked(id)
+	}
 	ev := t.events[id]
 	if ev == nil {
-		ev = &benchEvent{id: id, first: ns, counted: t.live[sideOptimum] && t.live[sidePublic]}
+		ev = &benchEvent{id: id, first: ns, counted: t.live[sideOptimum] && t.live[sidePublic] && id >= t.floor}
 		t.events[id] = ev
 		t.order = append(t.order, ev)
 	}
-	if ev.at[side] != 0 {
+	if ev.settled || ev.at[side] != 0 {
 		return
 	}
 	ev.at[side] = ns
@@ -145,13 +157,39 @@ func (t *benchTracker) expireLocked(now int64) {
 			break
 		}
 		t.settleLocked(ev)
+		n++
+	}
+	t.settled = append(t.settled, t.order[:n]...)
+	t.order = t.order[n:]
+	n = 0
+	for _, ev := range t.settled {
+		if now-ev.first < int64(benchForgetAfter) {
+			break
+		}
 		delete(t.events, ev.id)
 		n++
 	}
-	t.order = t.order[n:]
+	t.settled = t.settled[n:]
+}
+
+// setFloorLocked uncounts the pending events below floor, which public delivered before Optimum's first.
+func (t *benchTracker) setFloorLocked(floor uint64) {
+	t.floor = floor
+	for _, ev := range t.order {
+		if !ev.counted || ev.id >= floor {
+			continue
+		}
+		ev.counted = false
+		for side, at := range ev.at {
+			if at != 0 {
+				t.seen[side]--
+			}
+		}
+	}
 }
 
 func (t *benchTracker) settleLocked(ev *benchEvent) {
+	ev.settled = true
 	for side := range ev.at {
 		if ev.counted && ev.at[side] == 0 {
 			t.missed[side]++
