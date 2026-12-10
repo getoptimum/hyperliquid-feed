@@ -112,6 +112,18 @@ err = client.Subscribe(ctx, client.Options{
   transitions to a `book.Listener`. `Instrument.Levels(depth)` aggregates an instrument's orders into price
   levels. Read books in `Listener.Boundary`, at the end of each block.
 
+## Benchmark (`hlfeed bench`)
+
+Compare Optimum against the public feed from the same host (one Optimum socket at a time, so it stays within a 2-connection limit):
+
+```bash
+hlfeed bench -metro iad -feed tob -samples 200
+hlfeed bench -metro nrt -feed tob,tob-xyz,rh -samples 200 -html report.html -raw raw.jsonl.gz
+hlfeed bench -metro cmh -feed tob -brief
+```
+
+By default, `hlfeed bench` reads `~/.config/optimum-feed.key` (override with `-key-file`). Hyperliquid feeds match trades on `tid` against `wss://api.hyperliquid.xyz/ws`; `rh` matches blocks on `sequenceNumber` against `wss://feed.mainnet.chain.robinhood.com` using Tokyo (`nrt`).
+
 ## Troubleshooting
 
 | Symptom | Cause |
