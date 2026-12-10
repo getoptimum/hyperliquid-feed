@@ -99,6 +99,7 @@ type benchTracker struct {
 	floor     uint64
 	seen      [2]int
 	missed    [2]int
+	base      int // counted events settled, matched or missed
 	samples   []benchSample
 	lag       int
 }
@@ -196,6 +197,9 @@ func (t *benchTracker) setFloorLocked(floor uint64) {
 
 func (t *benchTracker) settleLocked(ev *benchEvent) {
 	ev.settled = true
+	if ev.counted {
+		t.base++
+	}
 	for side := range ev.at {
 		if ev.counted && ev.at[side] == 0 {
 			t.missed[side]++
@@ -244,7 +248,7 @@ func (t *benchTracker) summarize(label, optimumURL, publicURL string, elapsed ti
 		PublicTotal:   t.seen[sidePublic],
 		OptimumMissed: t.missed[sideOptimum],
 		PublicMissed:  t.missed[sidePublic],
-		Settled:       len(samples) + t.missed[sideOptimum] + t.missed[sidePublic],
+		Settled:       t.base,
 		OptimumLag:    t.lag,
 		Samples:       samples,
 	}

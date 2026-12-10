@@ -148,12 +148,14 @@ func TestBenchTrackerCoverage(t *testing.T) {
 	tr.recordOptimum(3, 2*sec)
 	tr.recordPublic(3, 2*sec+1)
 	tr.recordOptimum(4, 20*sec) // expires 1 to 3
-	if len(tr.order) != 1 {
-		t.Fatalf("pending events = %d, want 1", len(tr.order))
+	tr.recordOptimum(5, 20*sec)
+	tr.recordPublic(5, 20*sec+1) // matched, but its misses could not have settled yet
+	if len(tr.order) != 2 {
+		t.Fatalf("pending events = %d, want 2", len(tr.order))
 	}
-	s := tr.summarize("", "", "", 0, 21*sec, nil, nil) // 4 is still in flight
-	if s.Settled != 3 || s.OptimumMissed != 1 || s.PublicMissed != 1 || s.Matched != 1 {
-		t.Fatalf("settled %d missed %d/%d matched %d, want 3, 1/1, 1", s.Settled, s.OptimumMissed, s.PublicMissed, s.Matched)
+	s := tr.summarize("", "", "", 0, 21*sec, nil, nil) // 4 and 5 are still in flight
+	if s.Settled != 3 || s.OptimumMissed != 1 || s.PublicMissed != 1 || s.Matched != 2 {
+		t.Fatalf("settled %d missed %d/%d matched %d, want 3, 1/1, 2", s.Settled, s.OptimumMissed, s.PublicMissed, s.Matched)
 	}
 	if math.Abs(s.OptimumPct()-200.0/3) > 0.01 {
 		t.Fatalf("optimum coverage = %v, want 66.67", s.OptimumPct())
