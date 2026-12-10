@@ -37,11 +37,23 @@ var (
 )
 
 // feeds lists the feeds Endpoint accepts. hl-mbo and hl-tob carry Hyperliquid perpetuals (channel
-// 1), hl-mbo-xyz and hl-tob-xyz carry trade.xyz perpetuals (channel 2).
-var feeds = []string{"mbo", "tob", "mbo-xyz", "tob-xyz"}
+// 1), hl-mbo-xyz and hl-tob-xyz trade.xyz perpetuals (channel 2), hl-mbo-hip4 and hl-tob-hip4 HIP-4
+// outcome markets (channel 3).
+var feeds = []string{"mbo", "tob", "mbo-xyz", "tob-xyz", "mbo-hip4", "tob-hip4"}
 
 // IsTOB reports whether feed sends top-of-book frames ([wire.MagicTOB]) rather than MBO frames.
-func IsTOB(feed string) bool { return feed == "tob" || feed == "tob-xyz" }
+func IsTOB(feed string) bool { return strings.HasPrefix(feed, "tob") }
+
+// Channel returns the Channel ID a feed carries: 1 Hyperliquid, 2 trade.xyz (-xyz), 3 HIP-4 (-hip4).
+func Channel(feed string) uint8 {
+	switch {
+	case strings.HasSuffix(feed, "-xyz"):
+		return 2
+	case strings.HasSuffix(feed, "-hip4"):
+		return 3
+	}
+	return 1
+}
 
 // regions maps each metro to the region a region-locked key must include to use it; Global keys work
 // at every metro. lhr has no listed plan, so it is not advertised.
@@ -54,7 +66,7 @@ func Endpoint(metro, feed string) (string, error) {
 		return "", fmt.Errorf("client: unknown metro %q, want nrt, iad or cmh", metro)
 	}
 	if !slices.Contains(feeds, feed) {
-		return "", fmt.Errorf("client: unknown feed %q, want mbo, tob, mbo-xyz or tob-xyz", feed)
+		return "", fmt.Errorf("client: unknown feed %q, want mbo, tob, mbo-xyz, tob-xyz, mbo-hip4 or tob-hip4", feed)
 	}
 	return "wss://turbo-" + metro + ".getoptimum.io/hl-" + feed, nil
 }
@@ -170,6 +182,11 @@ type Options struct {
 	// ReorderWait is how long a frame that overtook an earlier one waits for it; default 2ms,
 	// negative disables reordering and dropping duplicates, late frames and session stragglers.
 	ReorderWait time.Duration
+	// Replay asks the relay for the feed's recent messages on every (re)connect (?replay=1), so books
+	// can be built at once instead of after a snapshot cycle, and a reconnect's gap is filled. The
+	// replayed frames overlap what was already received; those are dropped and counted in Stats.Late
+	// (unless ReorderWait is negative, which keeps every frame).
+	Replay bool
 }
 
 // stableAfter is how long a session must last to reset the backoff.
@@ -199,6 +216,17 @@ func Subscribe(ctx context.Context, opts Options) error {
 		opts.ReorderWait = 2 * time.Millisecond
 	}
 
+	if opts.Replay && opts.ReorderWait >= 0 {
+		// A reconnect's replay starts below what was delivered; the reorderer is per session, so this mark is not.
+		d, onFrame := newDedup(), opts.OnFrame
+		opts.OnFrame = func(port wire.Port, frame []byte) error {
+			if d.seen(port, frame) {
+				opts.Stats.Late.Add(1)
+				return nil
+			}
+			return onFrame(port, frame)
+		}
+	}
 	backoff := opts.MinBackoff
 	for {
 		connected, err := session(ctx, &opts)
@@ -244,10 +272,26 @@ type read struct {
 	at  time.Time
 }
 
+// withReplay adds ?replay=1 to a feed URL Subscribe already validated.
+func withReplay(feedURL string) string {
+	u, err := url.Parse(feedURL)
+	if err != nil {
+		return feedURL
+	}
+	q := u.Query()
+	q.Set("replay", "1")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 // session returns when it connected (zero if it did not) and why it ended.
 func session(ctx context.Context, o *Options) (time.Time, error) {
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	c, err := Dial(dctx, o.URL, o.Key)
+	u := o.URL
+	if o.Replay {
+		u = withReplay(u)
+	}
+	c, err := Dial(dctx, u, o.Key)
 	cancel()
 	if err != nil {
 		return time.Time{}, err

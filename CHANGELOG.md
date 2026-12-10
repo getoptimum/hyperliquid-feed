@@ -2,6 +2,28 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change the API.
 
+## Unreleased
+
+### Feeds
+
+- New feeds `hl-mbo-hip4` and `hl-tob-hip4` carry HIP-4 outcome markets (channel 3, coins `#N`), at
+  `wss://turbo-<metro>.getoptimum.io/hl-mbo-hip4` and `/hl-tob-hip4`. MBO keeps each outcome side's own book; TOB
+  quotes the merged book. See docs/wire-format.md section 5.
+  The HIP-4 feeds are in early access and not generally available; ask your Optimum contact for access.
+
+### `client` package
+
+- `Options.Replay` adds `?replay=1` to the feed URL: the relay first sends the feed's recent messages. Frames
+  already delivered, in this session or before a reconnect, are dropped and counted in `Stats.Late`.
+
+### `hlfeed` CLI
+
+- `-feed` accepts `mbo-hip4` and `tob-hip4`.
+- `-replay` (on by default) asks the relay for the feed's recent messages on every connect, so instruments
+  and books are ready at once instead of after up to 30 s and 15 s, and a reconnect's gap is filled.
+- `-mode channels` prints typed JSON messages (`l4BookSnapshot`, `l4BookUpdates`, `trades`, `l2Book`, `bbo`),
+  chosen with `-channels`. docs/channels.md describes them.
+
 ## 0.2.0 (2026-12-03)
 
 ### Feeds
