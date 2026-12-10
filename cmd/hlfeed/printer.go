@@ -24,6 +24,7 @@ type printer struct {
 	log       *slog.Logger
 	defs      map[instKey]wire.InstrumentDefinition
 	books     *book.Books
+	cm        *channelMode
 	changed   map[instKey]bool
 	unnamed   map[instKey]bool // ready before its definition arrived, so "ready" is still owed
 	malformed int
@@ -32,15 +33,25 @@ type printer struct {
 
 func newPrinter(o *options, w io.Writer, log *slog.Logger) *printer {
 	p := &printer{o: o, enc: json.NewEncoder(w), log: log, defs: map[instKey]wire.InstrumentDefinition{}}
-	if o.mode == "book" {
+	switch o.mode {
+	case "book":
 		p.books = book.New(bookListener{p})
 		p.changed, p.unnamed = map[instKey]bool{}, map[instKey]bool{}
+	case "channels":
+		p.cm = newChannelMode(p)
+		p.books = book.New(p.cm)
 	}
 	return p
 }
 
 // frame prints one frame of a feed whose frames open with magic.
 func (p *printer) frame(magic uint16, port wire.Port, frame []byte) {
+	if p.cm != nil && magic == wire.MagicTOB {
+		if port == wire.PortMktdata || port == wire.PortRefdata {
+			p.cm.tob(frame)
+		}
+		return
+	}
 	if p.books != nil {
 		if p.books.Frame(port, frame) != nil {
 			p.malformed++

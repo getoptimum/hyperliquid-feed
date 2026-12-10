@@ -6,7 +6,7 @@
 This document describes everything needed to decode the Hyperliquid feeds and rebuild order books, in any
 language. The Go packages in this repository (`wire`, `book`) implement it.
 
-There are four feeds, an MBO and a TOB feed for each channel (section 5):
+There are six feeds, an MBO and a TOB feed for each channel (section 5):
 
 | Feed | Path | Channel | Frame magic | Ports | Content |
 |---|---|---|---|---|---|
@@ -14,6 +14,8 @@ There are four feeds, an MBO and a TOB feed for each channel (section 5):
 | Market by order (MBO) | `/hl-mbo-xyz` | 2 | `0x4444` | mktdata, refdata, snapshot | the same |
 | Top of book (TOB) | `/hl-tob` | 1 | `0x445A` | mktdata, refdata | best bid and offer per instrument, trades |
 | Top of book (TOB) | `/hl-tob-xyz` | 2 | `0x445A` | mktdata, refdata | the same |
+| Market by order (MBO) | `/hl-mbo-hip4` | 3 | `0x4444` | mktdata, refdata, snapshot | the same, per HIP-4 outcome side |
+| Top of book (TOB) | `/hl-tob-hip4` | 3 | `0x445A` | mktdata, refdata | the merged best bid and offer per outcome side, trades |
 
 **Channel 2 moved.** Until 2026-12-03 `/hl-mbo` and `/hl-tob` also carried channel 2; they now carry channel 1
 only. The frames on the `-xyz` paths are the same as they were there, Sequence Numbers included, so a client that
@@ -339,10 +341,21 @@ or after New Anchor Seq.
 |---|---|---|
 | 1 | 1 | Hyperliquid perpetuals (`BTC`, `ETH`, ...), on `/hl-mbo` and `/hl-tob` |
 | 2 | 7 | trade.xyz perpetuals (`xyz:TSLA`, ...), on `/hl-mbo-xyz` and `/hl-tob-xyz` |
+| 3 | 1 | HIP-4 outcome sides (`#653240`, ...), on `/hl-mbo-hip4` and `/hl-tob-hip4` |
 
 The Instrument ID is the coin's index in its dex's `universe` array from Hyperliquid's `meta` info request
-(for channel 1, Hyperliquid's asset index; for channel 2, the index within the `xyz` dex). An Instrument ID
-never changes meaning within a channel. Instrument IDs are only unique within a channel, so key instruments
+(for channel 1, Hyperliquid's asset index; for channel 2, the index within the `xyz` dex). On channel 3 it is
+the side's encoding `10 x outcome + side`, the `N` of the coin `#N` (side 0 is usually Yes); outcomes come and go
+every few minutes, so instruments join and leave the channel often. An Instrument ID never changes meaning
+within a channel.
+
+**Channel 3 (HIP-4).** Each outcome trades as two coins, and MBO carries each one's own resting orders at its own
+prices. Hyperliquid matches them as one book: a buy of one side at `p` crosses a buy of the other at `1 - p`.
+Such a match is an `OrderExecute` and `Trade` on the resting side and a `Trade` on the other side at its own price.
+The TOB feed quotes that merged book, so a side's best bid is the better of its own best bid and the other
+side's best ask at `1 - p`. Definitions have Asset Class Crypto Spot, Price Bound 0..1, Price Exponent -8,
+Qty Exponent 0 (whole shares), Leg2 the quote token, and Expiry when the market states one. At settlement every
+resting order is cancelled with reason 2 (venue expiry); settlement payouts are not trades and are not sent. Instrument IDs are only unique within a channel, so key instruments
 by (Channel ID, Instrument ID).
 
 ## 6. Sequence numbers and sessions

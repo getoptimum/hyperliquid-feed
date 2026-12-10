@@ -34,6 +34,7 @@ type server struct {
 	text    map[int]bool // payload indexes sent as uncompressed text, like a lag notice
 	conns   atomic.Int32
 	offer   atomic.Pointer[string] // the client's last Sec-WebSocket-Extensions
+	query   atomic.Pointer[string] // the client's last request query
 }
 
 func (s *server) start(tb testing.TB) string {
@@ -43,6 +44,8 @@ func (s *server) start(tb testing.TB) string {
 		s.conns.Add(1)
 		ext := r.Header.Get("Sec-WebSocket-Extensions")
 		s.offer.Store(&ext)
+		q := r.URL.RawQuery
+		s.query.Store(&q)
 		if s.status != 0 || (s.deflate && !strings.Contains(ext, "permessage-deflate")) {
 			http.Error(w, "refused", max(s.status, http.StatusBadRequest))
 			return
@@ -262,6 +265,7 @@ func TestEndpoint(t *testing.T) {
 		{"lhr", "mbo", "wss://turbo-lhr.getoptimum.io/hl-mbo"},
 		{"nrt", "tob", "wss://turbo-nrt.getoptimum.io/hl-tob"},
 		{"iad", "mbo-xyz", "wss://turbo-iad.getoptimum.io/hl-mbo-xyz"},
+		{"nrt", "tob-hip4", "wss://turbo-nrt.getoptimum.io/hl-tob-hip4"},
 		{"nrt", "tob-xyz", "wss://turbo-nrt.getoptimum.io/hl-tob-xyz"},
 	} {
 		if u, err := Endpoint(c[0], c[1]); err != nil || u != c[2] {
@@ -273,7 +277,7 @@ func TestEndpoint(t *testing.T) {
 			t.Errorf("%v accepted", c)
 		}
 	}
-	for f, tob := range map[string]bool{"mbo": false, "mbo-xyz": false, "tob": true, "tob-xyz": true} {
+	for f, tob := range map[string]bool{"mbo": false, "mbo-xyz": false, "mbo-hip4": false, "tob": true, "tob-xyz": true, "tob-hip4": true} {
 		if IsTOB(f) != tob {
 			t.Errorf("IsTOB(%q) = %v", f, !tob)
 		}
@@ -327,5 +331,58 @@ func TestReadKeyFile(t *testing.T) {
 		if _, err := ReadKeyFile(p); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("ReadKeyFile(%q) error %v, want it to name %s", body, err, want)
 		}
+	}
+}
+
+// Replay asks the relay for the feed's recent messages with ?replay=1; without it the URL is unchanged.
+func TestReplayQuery(t *testing.T) {
+	for _, replay := range []bool{false, true} {
+		s := &server{deflate: true, echo: "bearer." + testKey, payload: [][]byte{feed1()}}
+		u := s.start(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := Subscribe(ctx, Options{
+			URL: u + "/hl-mbo", Key: testKey, Replay: replay, OnFrame: func(wire.Port, []byte) error { return errStop },
+		})
+		cancel()
+		if !errors.Is(err, errStop) {
+			t.Fatalf("Subscribe = %v", err)
+		}
+		want := map[bool]string{false: "", true: "replay=1"}[replay]
+		if got := *s.query.Load(); got != want {
+			t.Errorf("replay %t: query %q, want %q", replay, got, want)
+		}
+	}
+	if got := withReplay("wss://turbo-cmh.getoptimum.io/hl-mbo?token=x"); got != "wss://turbo-cmh.getoptimum.io/hl-mbo?replay=1&token=x" {
+		t.Errorf("withReplay keeps other parameters: %s", got)
+	}
+}
+
+func feed1() []byte {
+	msgs, _ := feed()
+	return msgs[0]
+}
+
+// With Replay, frames a reconnect's replay repeats are delivered once and counted as late.
+func TestReplayDropsWhatWasDelivered(t *testing.T) {
+	msgs, frames := feed()
+	s := &server{deflate: true, echo: "bearer." + testKey, payload: msgs, hangUp: true} // every session replays it all
+	var st Stats
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var got atomic.Int64
+	done := make(chan error, 1)
+	go func() {
+		done <- Subscribe(ctx, Options{
+			URL: s.start(t), Key: testKey, Replay: true, Stats: &st, MinBackoff: time.Millisecond,
+			OnFrame: func(wire.Port, []byte) error { got.Add(1); return nil },
+		})
+	}()
+	for st.Late.Load() < 2*uint64(len(frames)) && ctx.Err() == nil { // two reconnects' worth of repeats
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	if n := got.Load(); n != int64(len(frames)) {
+		t.Fatalf("%d frames delivered across sessions, want each once (%d); late %d", n, len(frames), st.Late.Load())
 	}
 }
