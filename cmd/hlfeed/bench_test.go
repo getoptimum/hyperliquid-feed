@@ -341,6 +341,22 @@ func TestBenchReportsSideErrors(t *testing.T) {
 	}
 }
 
+// A race without matches must not render its zero-valued stats as a dead-even result.
+func TestBenchHTMLNoMatches(t *testing.T) {
+	htmlPath := filepath.Join(t.TempDir(), "r.html")
+	if err := writeBenchHTML(htmlPath, []benchSummary{{Feed: "tob-xyz", Label: "HIP-3 TOB", Metro: "nrt"}}); err != nil {
+		t.Fatal(err)
+	}
+	htmlBytes, err := os.ReadFile(htmlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(htmlBytes)
+	if !strings.Contains(html, "no matched events") || strings.Contains(html, "0.0 ms") || strings.Contains(html, "of 0") {
+		t.Fatalf("html renders an unmatched race as a tie:\n%s", html)
+	}
+}
+
 func wsURL(srv *httptest.Server) string { return "ws" + strings.TrimPrefix(srv.URL, "http") }
 
 // hlMocks serves an Optimum TOB feed and Hyperliquid's public trades feed. Once Optimum has sent BTC's

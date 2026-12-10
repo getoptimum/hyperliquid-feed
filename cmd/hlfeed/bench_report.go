@@ -201,11 +201,15 @@ var benchHTMLTmpl = template.Must(template.New("report").Parse(`<!doctype html>
         <td>{{.Label}}</td>
         <td><code>{{.Metro}}</code></td>
         <td class="num">{{.Matched}} ({{.PublicMsgs}} msgs)</td>
+        {{- if .Matched}}
         <td class="num lead">{{printf "%+.1f ms" .MedianLeadMs}}</td>
         <td class="num">{{printf "%+.1f ms" .P05LeadMs}}</td>
         <td class="num">{{printf "%+.1f ms" .P95LeadMs}}</td>
         <td class="num">{{printf "%.1f%%" .FirstPct}}</td>
-        <td class="num">{{printf "%.1f%% / %.1f%%" .OptimumPct .PublicPct}} of {{.Settled}}</td>
+        {{- else}}
+        <td class="num" colspan="4">no matched events</td>
+        {{- end}}
+        <td class="num">{{if .Settled}}{{printf "%.1f%% / %.1f%%" .OptimumPct .PublicPct}} of {{.Settled}}{{else}}–{{end}}</td>
         <td><code>{{.Sparkline}}</code></td>
       </tr>
       {{- with .OptimumErr}}
