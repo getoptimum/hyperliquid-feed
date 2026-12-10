@@ -20,9 +20,9 @@ func writeBenchReport(w io.Writer, summaries []benchSummary, brief bool, htmlPat
 	}
 
 	maxLead := 1.0
-	for _, s := range summaries {
-		if s.MedianLeadMs > maxLead {
-			maxLead = s.MedianLeadMs
+	for i := range summaries {
+		if summaries[i].MedianLeadMs > maxLead {
+			maxLead = summaries[i].MedianLeadMs
 		}
 	}
 
@@ -33,7 +33,8 @@ func writeBenchReport(w io.Writer, summaries []benchSummary, brief bool, htmlPat
 	fmt.Fprintf(w, "  %-24s %-22s %9s %7s %8s\n", "feed", "median lead vs public", "lead", "first", ">1s late")
 	fmt.Fprintln(w, "  ────────────────────────────────────────────────────────────────────────────")
 
-	for _, s := range summaries {
+	for i := range summaries {
+		s := &summaries[i]
 		name := fmt.Sprintf("%s (%s)", s.Label, s.Metro)
 		if len(name) > 24 {
 			name = name[:24]
@@ -50,8 +51,8 @@ func writeBenchReport(w io.Writer, summaries []benchSummary, brief bool, htmlPat
 	}
 
 	fmt.Fprintln(w)
-	for _, s := range summaries {
-		writeBenchVerdict(w, s)
+	for i := range summaries {
+		writeBenchVerdict(w, &summaries[i])
 	}
 
 	if htmlPath != "" || rawPath != "" {
@@ -65,7 +66,7 @@ func writeBenchReport(w io.Writer, summaries []benchSummary, brief bool, htmlPat
 	}
 }
 
-func writeBenchVerdict(w io.Writer, s benchSummary) {
+func writeBenchVerdict(w io.Writer, s *benchSummary) {
 	if s.Matched == 0 {
 		fmt.Fprintf(w, "  !  %s (%s): 0 matched events (optimum=%d public=%d)\n",
 			s.Label, s.Metro, s.OptimumTotal, s.PublicTotal)
@@ -78,7 +79,7 @@ func writeBenchVerdict(w io.Writer, s benchSummary) {
 		fmt.Fprintf(w, "  !  %s (%s): public led Optimum by %.1f ms median (%.1f%% first, %d matched)\n",
 			s.Label, s.Metro, -s.MedianLeadMs, s.FirstPct, s.Matched)
 	}
-	if s.Feed == "rh" && s.OptimumTotal > 0 && s.PublicTotal < s.OptimumTotal {
+	if s.Feed == feedRH && s.OptimumTotal > 0 && s.PublicTotal < s.OptimumTotal {
 		missedPct := 100 * float64(s.OptimumTotal-s.PublicTotal) / float64(s.OptimumTotal)
 		if missedPct >= 5 {
 			fmt.Fprintf(w, "  !  Official Robinhood feed saw %.0f%% fewer blocks than Optimum (%d vs %d)\n",
@@ -91,7 +92,8 @@ func writeBenchVerdict(w io.Writer, s benchSummary) {
 }
 
 func writeBenchBrief(w io.Writer, summaries []benchSummary) {
-	for _, s := range summaries {
+	for i := range summaries {
+		s := &summaries[i]
 		if s.Matched == 0 {
 			fmt.Fprintf(w, "%-10s %-3s no matched events (optimum=%d public=%d)\n",
 				s.Feed, s.Metro, s.OptimumTotal, s.PublicTotal)
@@ -119,9 +121,9 @@ func writeBenchRaw(path string, summaries []benchSummary) error {
 		out = gz
 	}
 	enc := json.NewEncoder(out)
-	for _, s := range summaries {
-		for _, sample := range s.Samples {
-			if err := enc.Encode(sample); err != nil {
+	for i := range summaries {
+		for j := range summaries[i].Samples {
+			if err := enc.Encode(summaries[i].Samples[j]); err != nil {
 				return err
 			}
 		}
