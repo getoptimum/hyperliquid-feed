@@ -555,6 +555,30 @@ func TestHLPublicSnapshotIsNotAMiss(t *testing.T) {
 	}
 }
 
+// Hyperliquid rejects an unknown coin with an error frame; the race must end on it, not run out its duration.
+func TestHLPublicSubscribeError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		if _, _, err := c.Read(r.Context()); err != nil {
+			return
+		}
+		_ = c.Write(r.Context(), websocket.MessageText, []byte(`{"channel":"error","data":"Invalid subscription"}`))
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := readHLPublicTrades(ctx, wsURL(srv), "btc", newBenchTracker("tob", "iad", "btc", 0))
+	if err == nil || !strings.Contains(err.Error(), "Invalid subscription") {
+		t.Fatalf("readHLPublicTrades = %v, want the subscription error", err)
+	}
+}
+
 // A failed report file must not discard the terminal report or the other file.
 func TestBenchReportsOnWriteError(t *testing.T) {
 	optURL, pubURL := hlMocks(t)

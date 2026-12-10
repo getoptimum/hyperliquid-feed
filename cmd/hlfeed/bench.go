@@ -415,7 +415,13 @@ func readHLPublicTrades(ctx context.Context, pubURL, symbol string, tracker *ben
 			Channel string          `json:"channel"`
 			Data    json.RawMessage `json:"data"`
 		}
-		if json.Unmarshal(data, &msg) != nil || msg.Channel != "trades" {
+		if json.Unmarshal(data, &msg) != nil {
+			continue
+		}
+		if msg.Channel == "error" {
+			return fmt.Errorf("subscribe %s: %s", symbol, msg.Data)
+		}
+		if msg.Channel != "trades" {
 			continue
 		}
 		trades = trades[:0]
