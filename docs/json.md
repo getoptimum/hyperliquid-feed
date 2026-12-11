@@ -4,17 +4,21 @@
 
 ## Conventions
 
-- `channel` is 1 for Hyperliquid perpetuals (feeds `mbo`, `tob`) and 2 for trade.xyz perpetuals (feeds
-  `mbo-xyz`, `tob-xyz`). With several `-feed`s, every feed prints to the same stream and `channel` tells
-  them apart; a frame two feeds both carry prints once. `instrument_id` is the coin's index in its dex's
-  `meta` universe; key instruments by (`channel`, `instrument_id`) or by `symbol`.
+- `channel` is 1 for Hyperliquid perpetuals (feeds `mbo`, `tob`), 2 for trade.xyz perpetuals (feeds
+  `mbo-xyz`, `tob-xyz`) and 3 for HIP-4 outcome markets (feeds `mbo-hip4`, `tob-hip4`, symbols `#N`). With
+  several `-feed`s, every feed prints to the same stream and `channel` tells them apart; a frame two feeds both
+  carry prints once. On channels 1 and 2 `instrument_id` is the coin's index in its dex's `meta` universe; on
+  channel 3 it is `10 x outcome + side`, the `N` of `#N`. Key instruments by (`channel`, `instrument_id`) or by
+  `symbol`.
 - Prices and quantities are exact decimal strings (`"97000.5"`), with as many decimals as the instrument's
   exponent. Parse them as decimals, not floats, if exactness matters.
 - `ts` is ns since the Unix epoch. `order_id` and `trade_id` are unsigned 64-bit integers, and `trade_id` can
   exceed 2^53. Parse them with a JSON reader that keeps 64-bit integers (Go, Python, jq 1.7 and later do;
   in JavaScript use a BigInt-aware parser).
-- Messages for an instrument are printed only once its definition has arrived, which takes up to 30
-  seconds after connecting, because the symbol and decimals come from the definition.
+- Messages for an instrument are printed only once its definition has arrived, because the symbol and
+  decimals come from the definition. With `-replay` (the default) the relay sends recent definitions on
+  connect; with `-replay=false` it takes up to 30 seconds. In events mode the replayed messages are printed
+  too, so the first lines after connecting can be up to about 35 seconds old (see their `ts`).
 - `-symbols BTC,ETH` keeps only those symbols. `block` and channel-wide `status` lines are always printed.
 
 ## Events mode (default)
@@ -83,8 +87,8 @@ side is `null`.
 
 `hlfeed` rebuilds every order book from snapshots and deltas (see [wire-format.md](wire-format.md),
 section 7). After each block it prints the top `-depth` levels of every instrument that changed and is ready.
-A book becomes ready after its first snapshot, which takes up to about 15 seconds after connecting, and its
-definition, up to 30 seconds.
+A book becomes ready after its first snapshot and its definition: at once with `-replay` (the default), or up
+to about 15 and 30 seconds after connecting with `-replay=false`.
 
 **book**: levels best first; `block` and `ts` identify the block the book is consistent with.
 

@@ -87,11 +87,16 @@ type lastSeq struct {
 // Number order as each feed's own reorderer does.
 type dedup struct {
 	eras map[streamKey]era
-	last map[lastSeq]uint64
+	last map[lastSeq]mark
+}
+
+type mark struct {
+	seq    uint64
+	sendTs uint64
 }
 
 func newDedup() *dedup {
-	return &dedup{eras: map[streamKey]era{}, last: map[lastSeq]uint64{}}
+	return &dedup{eras: map[streamKey]era{}, last: map[lastSeq]mark{}}
 }
 
 func (d *dedup) seen(port wire.Port, frame []byte) bool {
@@ -113,10 +118,11 @@ func (d *dedup) seen(port wire.Port, frame []byte) bool {
 			delete(d.last, lastSeq{sk, p})
 		}
 	}
+	// Far behind is a renumbered stream only if it was sent later; a replay's overlap was sent earlier.
 	k := lastSeq{sk, port}
-	if last, ok := d.last[k]; ok && h.Seq <= last && last-h.Seq <= lateWindow {
+	if last, ok := d.last[k]; ok && h.Seq <= last.seq && (last.seq-h.Seq <= lateWindow || h.SendTsNs <= last.sendTs) {
 		return true
 	}
-	d.last[k] = h.Seq
+	d.last[k] = mark{h.Seq, h.SendTsNs}
 	return false
 }

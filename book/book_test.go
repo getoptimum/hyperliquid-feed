@@ -484,3 +484,26 @@ func TestGapKeepsOpenSnapshotThatCoversIt(t *testing.T) {
 		wire.SnapshotEnd{InstrumentID: 7, AnchorSeq: anchor, SnapshotID: 1})
 	want(t, f.r.take(), "rebaseline 1/7 [1:2]")
 }
+
+// A relay replay on join (?replay=1): mktdata from somewhere mid-session, the snapshots anchored inside that
+// span arriving after a few of its frames (the publisher batches them), definitions, then live. Every book
+// is ready from the replay alone; a snapshot anchored before the replay's first frame is not trusted.
+func TestReplayOnJoinMidSession(t *testing.T) {
+	f := newFeed(t)
+	for range 100 { // frames this customer never sees: it joined later
+		f.w[wire.PortMktdata].Add(wire.Heartbeat{})
+		f.w[wire.PortMktdata].Flush()
+	}
+	f.send(wire.PortRefdata, wire.InstrumentDefinition{InstrumentID: 7})
+	f.r.take()
+	f.send(wire.PortMktdata, add(1, 10, 5)) // seq 100, the replay's first mktdata frame
+	stale := uint64(98)                     // anchored before it
+	anchor := f.send(wire.PortMktdata, add(2, 11, 6))
+	f.send(wire.PortMktdata, add(3, 12, 7)) // after the anchor
+	snap(f, stale, 0, 1)                    // cannot be trusted: frame 99 was never seen
+	want(t, f.r.take())
+	snap(f, anchor, 2, 2, wire.SnapshotOrder{OrderID: 10, Quantity: 5}, wire.SnapshotOrder{OrderID: 11, Quantity: 6})
+	want(t, f.r.take(), "rebaseline 1/7 [10:5 11:6 12:7]")
+	f.send(wire.PortMktdata, add(4, 13, 8)) // live
+	want(t, f.r.take(), "change 1/7 13:8 del=false")
+}
