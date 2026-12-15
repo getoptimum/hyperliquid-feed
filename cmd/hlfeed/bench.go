@@ -59,7 +59,7 @@ func parseBenchFlags(args []string, stderr io.Writer) (*benchOptions, error) {
 	}
 	var feeds string
 	fs.StringVar(&feeds, "feed", "tob", "comma-separated feeds to benchmark: tob, tob-xyz, mbo, mbo-xyz, rh")
-	fs.StringVar(&o.metro, "metro", "", "endpoint metro: nrt, iad or cmh (required; rh uses nrt)")
+	fs.StringVar(&o.metro, "metro", "", "endpoint metro: nrt, iad or cmh (required)")
 	fs.StringVar(&o.keyFile, "key-file", defaultKeyFilePath(), "file holding the feed key")
 	fs.StringVar(&o.symbol, "symbol", "", "symbol to match on the feeds of its kind: native, or xyz: for -xyz feeds (default BTC and xyz:TSLA)")
 	fs.IntVar(&o.samples, "samples", 200, "matched trades (blocks for rh) per feed before stopping (0 = run for -duration)")
@@ -127,9 +127,6 @@ func bench(ctx context.Context, o *benchOptions, urls []string, key string, stdo
 			break
 		}
 		metro, symbol := o.metro, benchSymbol(feed, o.symbol)
-		if feed == feedRH {
-			metro = "nrt"
-		}
 		log.Info("benchmarking", "step", fmt.Sprintf("%d/%d", i+1, len(o.feeds)),
 			"feed", feed, "metro", metro, "symbol", symbol, "samples", o.samples, "max_duration", o.duration)
 
@@ -178,7 +175,10 @@ func benchErr(summaries []benchSummary) error {
 
 func benchOptimumURL(metro, feed string) (string, error) {
 	if feed == feedRH {
-		return "wss://turbo-nrt.getoptimum.io/" + feedRH, nil
+		if _, err := client.Endpoint(metro, "tob"); err != nil {
+			return "", err
+		}
+		return "wss://turbo-" + metro + ".getoptimum.io/" + feedRH, nil
 	}
 	return client.Endpoint(metro, feed)
 }
