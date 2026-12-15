@@ -124,6 +124,20 @@ err = client.Subscribe(ctx, client.Options{
   transitions to a `book.Listener`. `Instrument.Levels(depth)` aggregates an instrument's orders into price
   levels. Read books in `Listener.Boundary`, at the end of each block.
 
+## Benchmark (`hlfeed bench`)
+
+Compare Optimum against the public feed from the same host (one Optimum socket at a time, so it stays within a 2-connection limit):
+
+```bash
+hlfeed bench -metro iad -feed tob -samples 200
+hlfeed bench -metro nrt -feed tob,tob-xyz,rh -samples 200 -html report.html -raw raw.jsonl.gz
+hlfeed bench -metro cmh -feed tob -brief
+```
+
+By default, `hlfeed bench` reads `~/.config/hlfeed.key` (override with `-key-file`). Hyperliquid feeds match trades on `tid` against `wss://api.hyperliquid.xyz/ws`; `rh` matches blocks on `sequenceNumber` against `wss://feed.mainnet.chain.robinhood.com` using Tokyo (`nrt`). `-symbol` applies to the feeds of its kind (`xyz:` symbols to the `-xyz` feeds).
+
+Samples count trades, and the trades of one public message share its arrival time, so the report also gives the number of public messages matched. Only events first seen after both sides are live count (for `rh`, not the public relay's connect backlog). An event one side has not delivered within 10 s counts as missed by it, and the report gives each side's share of these settled events. A race ends early, and says why, if either connection fails; `hlfeed bench` exits non-zero when such a race matched nothing. Optimum arrivals are stamped when the client hands a frame over (after a goroutine handoff and container split; the bench turns off its reorder hold), public ones straight after the read, so the lead slightly understates Optimum's.
+
 ## Troubleshooting
 
 | Symptom | Cause |
