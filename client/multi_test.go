@@ -257,9 +257,9 @@ func TestDedupReusedResetClockBehind(t *testing.T) {
 		{md, 1, 1, 5e9 + 1, false},
 		{md, 2, 0, 9e9, false},
 		{md, 2, 1, 9e9 + 1, false},
-		{md, 1, 0, 6e9, false}, // restart reusing 1, clock 3 s behind session 2
-		{md, 1, 1, 6e9 + 1, false},
-		{md, 1, 1, 6e9 + 1, true},
+		{md, 1, 0, 7e9, false}, // restart reusing 1, clock 2 s behind session 2
+		{md, 1, 1, 7e9 + 1, false},
+		{md, 1, 1, 7e9 + 1, true},
 	})
 }
 
@@ -321,5 +321,30 @@ func TestDedupReusedResetOnAnotherPort(t *testing.T) {
 		{rd, 1, 0, 9e9, false}, // restart reusing 1
 		{md, 1, 0, 9e9 + 1, false},
 		{md, 2, 1, 5e9 + 1, true},
+	})
+}
+
+// A reused Reset Count first seen on a port its earlier session never used resumes that session's
+// marks; a frame at or below one of them but sent well after it is the new session, renumbered.
+func TestDedupReusedResetOnUnmarkedPort(t *testing.T) {
+	const sn = wire.PortSnapshot
+	runSteps(t, []dedupStep{
+		{md, 1, 5, 1e9, false},
+		{md, 2, 0, 5e9, false},
+		{sn, 1, 0, 9e9, false}, // restart reusing 1
+		{md, 1, 0, 9e9 + 1, false},
+		{md, 1, 0, 9e9 + 1, true},
+		{md, 1, 1, 9e9 + 2, false},
+	})
+}
+
+// Below its port's mark, a frame sent up to wire.StragglerWindow later is still dropped: a publisher
+// clock stepping back must not let a replay through.
+func TestDedupClockStepBack(t *testing.T) {
+	runSteps(t, []dedupStep{
+		{md, 1, 10, 2e9, false},
+		{md, 1, 11, 1.5e9, false}, // clock stepped back 0.5 s
+		{md, 1, 10, 2e9, true},    // replayed
+		{md, 1, 12, 1.5e9 + 1, false},
 	})
 }

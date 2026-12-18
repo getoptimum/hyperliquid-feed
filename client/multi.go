@@ -97,6 +97,13 @@ type mark struct {
 	ok          bool
 }
 
+// renumbered reports whether h, at or below the mark on its port, was sent well after it: a replay was
+// sent no later than the mark, so h is a new session's. The margin keeps a publisher clock stepping back
+// from letting a replay through.
+func (m mark) renumbered(h wire.FrameHeader) bool {
+	return m.ok && h.Seq <= m.seq && h.SendTsNs > m.sendTs+wire.StragglerWindow
+}
+
 // lastTs is the latest Send Timestamp delivered from a session, and whether any was.
 func (s *stream) lastTs(reset uint8) (ts uint64, ok bool) {
 	for _, m := range s.marks[reset] {
@@ -131,11 +138,10 @@ func (d *dedup) seen(port wire.Port, frame []byte) bool {
 			// disagree, so h is compared only with that session's own frames, on its own port where it can be.
 			m := s.marks[h.ResetCount][port]
 			switch {
-			case m.ok && h.Seq <= m.seq && h.SendTsNs <= m.sendTs:
-				return true
+			case m.renumbered(h):
+				s.marks[h.ResetCount] = [wire.NumPorts]mark{} // a new session reusing the Reset Count
 			case m.ok && h.Seq <= m.seq:
-				// Renumbered and sent later: a new session reusing the Reset Count.
-				s.marks[h.ResetCount] = [wire.NumPorts]mark{}
+				return true
 			case h.SendTsNs > ts+wire.StragglerWindow:
 				// The left session kept sending, so leaving it was wrong; its marks still hold.
 			default:
@@ -144,9 +150,9 @@ func (d *dedup) seen(port wire.Port, frame []byte) bool {
 		}
 		s.reset, s.sendTs = h.ResetCount, h.SendTsNs
 	}
-	// Far behind is a renumbered stream only if it was sent later; a replay's overlap was sent earlier.
+	// Far behind is a renumbered stream if it was sent later at all; a replay's overlap was sent earlier.
 	m := &s.marks[h.ResetCount][port]
-	if m.ok && h.Seq <= m.seq && (m.seq-h.Seq <= lateWindow || h.SendTsNs <= m.sendTs) {
+	if m.ok && h.Seq <= m.seq && !m.renumbered(h) && (m.seq-h.Seq <= lateWindow || h.SendTsNs <= m.sendTs) {
 		return true
 	}
 	*m = mark{h.Seq, h.SendTsNs, true}

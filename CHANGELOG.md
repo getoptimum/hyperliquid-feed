@@ -15,8 +15,10 @@ This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a
 
 - When a reconnect's replay reaches back across a publisher restart, frames already delivered from either
   session are no longer delivered again, and the earlier session's undelivered tail is dropped rather than
-  switching back to it. A session never delivered from is still taken as new. This applies to `Options.Replay`
-  and `SubscribeAll`.
+  switching back to it. This applies to `Options.Replay` and `SubscribeAll`. A session never delivered from is
+  still taken as new, even when sent long before the current one (its clock may run behind); if that was an
+  older session after all, up to one second (`wire.StragglerWindow`) of the newer session's frames are dropped
+  when it goes on.
 
 ## 0.3.0 (2026-12-15)
 
