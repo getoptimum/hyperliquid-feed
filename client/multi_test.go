@@ -348,3 +348,42 @@ func TestDedupClockStepBack(t *testing.T) {
 		{md, 1, 12, 1.5e9 + 1, false},
 	})
 }
+
+// A left session's undelivered tail, however long, is sent before the current session's newest frame,
+// so it never resumes the left session.
+func TestDedupLongTailStaysDropped(t *testing.T) {
+	t.Run("past the window", func(t *testing.T) {
+		runSteps(t, []dedupStep{
+			{md, 1, 10, 1e9, false},
+			{md, 2, 0, 9e9, false},
+			{md, 2, 1, 9e9 + 1, false},
+			{md, 1, 11, 1.5e9, true},
+			{md, 1, 12, 3e9, true},
+			{md, 2, 2, 9e9 + 2, false},
+		})
+	})
+	t.Run("one frame", func(t *testing.T) {
+		runSteps(t, []dedupStep{
+			{md, 1, 0, 1e9, false},
+			{md, 1, 1, 1e9 + 1, false},
+			{md, 2, 0, 9e9, false},
+			{md, 2, 1, 9e9 + 1, false},
+			{md, 1, 2, 4e9, true},
+			{md, 2, 2, 9e9 + 2, false},
+		})
+	})
+}
+
+// A new session reusing a Reset Count keeps what the earlier one delivered on other ports, so a replay
+// of it there stays dropped, while the new session's first frame there is still delivered.
+func TestDedupReusedResetKeepsOtherPorts(t *testing.T) {
+	runSteps(t, []dedupStep{
+		{md, 1, 100, 1e9, false},
+		{rd, 1, 50, 1e9, false},
+		{md, 2, 0, 5e9, false},
+		{md, 1, 0, 9e9, false}, // restart reusing 1
+		{rd, 1, 49, 1e9 - 10, true},
+		{rd, 1, 0, 9e9 + 1, false},
+		{rd, 1, 0, 9e9 + 1, true},
+	})
+}

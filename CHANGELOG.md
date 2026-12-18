@@ -18,7 +18,8 @@ This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a
   switching back to it. This applies to `Options.Replay` and `SubscribeAll`. A session never delivered from is
   still taken as new, even when sent long before the current one (its clock may run behind); if that was an
   older session after all, up to one second (`wire.StragglerWindow`) of the newer session's frames are dropped
-  when it goes on.
+  when it goes on. An earlier session's undelivered tail more than a second long can still get through if the
+  newer session's publisher clock runs more than a second behind the earlier one's.
 
 ## 0.3.0 (2026-12-15)
 

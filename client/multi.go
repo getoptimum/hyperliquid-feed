@@ -25,8 +25,9 @@ func (e *FeedError) Unwrap() error { return e.Err }
 // Two feeds can carry the same channel (hl-mbo carries trade.xyz, channel 2, until it moves to
 // hl-mbo-xyz only), so a frame of the same magic, channel, Reset Count and port at or below the
 // Sequence Number already delivered by any feed is dropped and counted in that feed's
-// Stats.Duplicates, as is the undelivered tail of a session the stream has left. A feed with a
-// negative ReorderWait is not deduplicated.
+// Stats.Duplicates, as is the undelivered tail of a session the stream has left (exact unless a
+// publisher clock runs more than wire.StragglerWindow behind another). A feed with a negative
+// ReorderWait is not deduplicated.
 //
 // When one feed's Subscribe returns, SubscribeAll stops the others and returns once all have
 // returned: ctx.Err() if ctx ended, otherwise the first feed's error as a *[FeedError].
@@ -134,17 +135,16 @@ func (d *dedup) seen(port wire.Port, frame []byte) bool {
 		return true
 	default:
 		if ts, left := s.lastTs(h.ResetCount); left {
-			// Returning to a session already left takes evidence that it is live. Two sessions' clocks may
-			// disagree, so h is compared only with that session's own frames, on its own port where it can be.
+			// Returning to a session already left takes evidence that it is live: a new session reusing
+			// its Reset Count, renumbered on this port, or one sent well after the newest frame of both.
+			// Its marks stay, so a replay of it on another port stays dropped.
+			cur, _ := s.lastTs(s.reset)
 			m := s.marks[h.ResetCount][port]
 			switch {
 			case m.renumbered(h):
-				s.marks[h.ResetCount] = [wire.NumPorts]mark{} // a new session reusing the Reset Count
 			case m.ok && h.Seq <= m.seq:
 				return true
-			case h.SendTsNs > ts+wire.StragglerWindow:
-				// The left session kept sending, so leaving it was wrong; its marks still hold.
-			default:
+			case h.SendTsNs <= max(ts, cur)+wire.StragglerWindow:
 				return true // the left session's undelivered tail
 			}
 		}
