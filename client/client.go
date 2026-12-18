@@ -160,7 +160,7 @@ type Stats struct {
 	Malformed  atomic.Uint64 // binary messages that were not a valid container, delivered nothing
 	Notices    atomic.Uint64 // text messages: the server's notice that it skipped this client ahead
 	Late       atomic.Uint64 // frames dropped: duplicates, from a given-up gap, or of an earlier session
-	Duplicates atomic.Uint64 // SubscribeAll only: frames dropped because another feed delivered them
+	Duplicates atomic.Uint64 // SubscribeAll only: frames another feed delivered, or a left session's undelivered tail
 	Reconnects atomic.Uint64
 }
 
@@ -184,8 +184,11 @@ type Options struct {
 	ReorderWait time.Duration
 	// Replay asks the relay for the feed's recent messages on every (re)connect (?replay=1), so books
 	// can be built at once instead of after a snapshot cycle, and a reconnect's gap is filled. The
-	// replayed frames overlap what was already received; those are dropped and counted in Stats.Late
-	// (unless ReorderWait is negative, which keeps every frame).
+	// replayed frames overlap what was already received, possibly from before a publisher restart; those,
+	// and the undelivered tail of a session already left, are dropped and counted in Stats.Late (unless
+	// ReorderWait is negative, which keeps every frame). A session's frames are compared with another's
+	// Send Timestamps only with a wire.StragglerWindow margin, so a publisher clock running more than
+	// that behind the other can let a left session's tail through.
 	Replay bool
 }
 

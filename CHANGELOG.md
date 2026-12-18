@@ -6,6 +6,25 @@ This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a
 
 ### Feeds
 
+- The HIP-4 feeds, in early access in 0.3.0, now come with the trade.xyz (HIP-3) feeds at no extra cost. A key
+  that carries `hl-mbo-xyz` also carries `hl-mbo-hip4`, and one that carries `hl-tob-xyz` also carries
+  `hl-tob-hip4`, with the same connection allowance, regions and period. Each feed is its own websocket
+  connection and counts against its own limit.
+
+### `client` package
+
+- When a reconnect's replay reaches back across a publisher restart, frames already delivered from either
+  session are no longer delivered again, and the earlier session's undelivered tail is dropped rather than
+  switching back to it. This applies to `Options.Replay` and `SubscribeAll`. A session never delivered from is
+  still taken as new, even when sent long before the current one (its clock may run behind); if that was an
+  older session after all, up to one second (`wire.StragglerWindow`) of the newer session's frames are dropped
+  when it goes on. An earlier session's undelivered tail more than a second long can still get through if the
+  newer session's publisher clock runs more than a second behind the earlier one's.
+
+## 0.3.0 (2026-12-15)
+
+### Feeds
+
 - New feeds `hl-mbo-hip4` and `hl-tob-hip4` carry HIP-4 outcome markets (channel 3, coins `#N`), at
   `wss://turbo-<metro>.getoptimum.io/hl-mbo-hip4` and `/hl-tob-hip4`. MBO keeps each outcome side's own book; TOB
   quotes the merged book. See docs/wire-format.md section 5.
