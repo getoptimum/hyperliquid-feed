@@ -10,6 +10,12 @@ This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a
   `hl-mbo-xyz` or `hl-tob-xyz` also carries `hl-mbo-hip4` or `hl-tob-hip4`, with the same connection allowance.
   Each feed is its own websocket connection and counts against its own limit.
 
+### `client` package
+
+- A reconnect's replay that reaches back across a publisher restart no longer delivers the earlier session's
+  frames, nor the new session's already delivered ones, again. This applies to `Options.Replay` and
+  `SubscribeAll`.
+
 ## 0.3.0 (2026-12-15)
 
 ### Feeds

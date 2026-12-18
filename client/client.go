@@ -184,8 +184,8 @@ type Options struct {
 	ReorderWait time.Duration
 	// Replay asks the relay for the feed's recent messages on every (re)connect (?replay=1), so books
 	// can be built at once instead of after a snapshot cycle, and a reconnect's gap is filled. The
-	// replayed frames overlap what was already received; those are dropped and counted in Stats.Late
-	// (unless ReorderWait is negative, which keeps every frame).
+	// replayed frames overlap what was already received, possibly from before a publisher restart; those
+	// are dropped and counted in Stats.Late (unless ReorderWait is negative, which keeps every frame).
 	Replay bool
 }
 

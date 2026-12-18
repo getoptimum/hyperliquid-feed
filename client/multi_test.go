@@ -118,19 +118,23 @@ func TestDedupKeys(t *testing.T) {
 	}
 }
 
+// heartbeat is a channel 1 mktdata frame of the given session, Sequence Number and Send Timestamp.
+func heartbeat(t *testing.T, reset uint8, seq, sendTs uint64) []byte {
+	t.Helper()
+	f := wiretest.NewFrameWriter(1, wire.PortMktdata).Frame(wire.Heartbeat{})
+	h, _, err := wire.ParseFrame(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ResetCount, h.Seq, h.SendTsNs = reset, seq, sendTs
+	wiretest.PutFrameHeader(wire.MagicMBO, f, h)
+	return f
+}
+
 // A reconnect's replay can start more than lateWindow behind what was delivered; those frames were sent
 // earlier, so they stay dropped. A frame as far behind but sent later is a renumbered stream.
 func TestDedupReplayBeyondLateWindow(t *testing.T) {
-	frame := func(seq, sendTs uint64) []byte {
-		f := wiretest.NewFrameWriter(1, wire.PortMktdata).Frame(wire.Heartbeat{})
-		h, _, err := wire.ParseFrame(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.Seq, h.SendTsNs = seq, sendTs
-		wiretest.PutFrameHeader(wire.MagicMBO, f, h)
-		return f
-	}
+	frame := func(seq, sendTs uint64) []byte { return heartbeat(t, 0, seq, sendTs) }
 	const hwm = 3 * lateWindow
 	d := newDedup()
 	if d.seen(wire.PortMktdata, frame(hwm, 1_000)) {
@@ -149,5 +153,63 @@ func TestDedupReplayBeyondLateWindow(t *testing.T) {
 	}
 	if !d.seen(wire.PortMktdata, frame(5, 2_000)) {
 		t.Fatal("the renumbered stream's frame was delivered twice")
+	}
+}
+
+// A reconnect's replay can reach back across a publisher restart, further than wire.StragglerWindow:
+// the old session's frames, and the new one's already delivered, must not be delivered again.
+func TestDedupReplayAcrossRestart(t *testing.T) {
+	const ms = uint64(1e6)
+	r1 := func(seq uint64) []byte { return heartbeat(t, 1, seq, 1e9+seq*ms) }
+	r2 := func(seq uint64) []byte { return heartbeat(t, 2, seq, 5e9+seq*ms) }
+	d := newDedup()
+	for seq := range uint64(10) {
+		if d.seen(wire.PortMktdata, r1(seq)) {
+			t.Fatalf("session 1 seq %d dropped", seq)
+		}
+	}
+	for seq := range uint64(5) {
+		if d.seen(wire.PortMktdata, r2(seq)) {
+			t.Fatalf("session 2 seq %d dropped", seq)
+		}
+	}
+	// The replay after a reconnect: session 1's tail, one frame of it never delivered, then session 2.
+	for seq := uint64(5); seq <= 10; seq++ {
+		if !d.seen(wire.PortMktdata, r1(seq)) {
+			t.Fatalf("replayed session 1 seq %d delivered after session 2 began", seq)
+		}
+	}
+	for seq := range uint64(5) {
+		if !d.seen(wire.PortMktdata, r2(seq)) {
+			t.Fatalf("replayed session 2 seq %d delivered again", seq)
+		}
+	}
+	if d.seen(wire.PortMktdata, r2(5)) {
+		t.Fatal("session 2's next new frame was dropped")
+	}
+}
+
+// A real restart is delivered from its first frame, even from a publisher whose clock runs behind, and
+// a later session may reuse an earlier Reset Count.
+func TestDedupNewSessionAfterRestart(t *testing.T) {
+	d := newDedup()
+	steps := []struct {
+		reset  uint8
+		seq    uint64
+		sendTs uint64
+	}{
+		{1, 7, 1e9},
+		{1, 8, 1e9 + 1},
+		{2, 0, 5e9}, // restart
+		{2, 1, 5e9 + 1},
+		{3, 0, 3e9}, // restart, clock 2 s behind
+		{3, 1, 3e9 + 1},
+		{1, 0, 9e9}, // restart that reuses Reset Count 1
+		{1, 1, 9e9 + 1},
+	}
+	for _, s := range steps {
+		if d.seen(wire.PortMktdata, heartbeat(t, s.reset, s.seq, s.sendTs)) {
+			t.Fatalf("session %d seq %d dropped", s.reset, s.seq)
+		}
 	}
 }

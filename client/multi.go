@@ -86,8 +86,23 @@ type lastSeq struct {
 // dedup keeps a high-water mark per stream and port, which keeps the merged frames in Sequence
 // Number order as each feed's own reorderer does.
 type dedup struct {
-	eras map[streamKey]era
-	last map[lastSeq]mark
+	streams map[streamKey]*stream
+	last    map[lastSeq]mark
+}
+
+// stream is a stream's current session and, per Reset Count it replaced, the last Send Timestamp delivered.
+type stream struct {
+	reset  uint8
+	sendTs uint64 // Send Timestamp of the first frame seen from the current session
+	lastTs uint64 // latest Send Timestamp delivered from the current session
+	ended  map[uint8]uint64
+}
+
+// replayed reports whether h belongs to a session this stream already left: a replay reaching back
+// across a restart, delivered or superseded. A new session reusing that Reset Count is sent later.
+func (s *stream) replayed(h wire.FrameHeader) bool {
+	ts, ok := s.ended[h.ResetCount]
+	return ok && (h.SendTsNs <= ts || h.SendTsNs < s.sendTs)
 }
 
 type mark struct {
@@ -96,7 +111,7 @@ type mark struct {
 }
 
 func newDedup() *dedup {
-	return &dedup{eras: map[streamKey]era{}, last: map[lastSeq]mark{}}
+	return &dedup{streams: map[streamKey]*stream{}, last: map[lastSeq]mark{}}
 }
 
 func (d *dedup) seen(port wire.Port, frame []byte) bool {
@@ -105,15 +120,17 @@ func (d *dedup) seen(port wire.Port, frame []byte) bool {
 		return false
 	}
 	sk := streamKey{binary.LittleEndian.Uint16(frame), h.ChannelID}
-	e, ok := d.eras[sk]
+	s := d.streams[sk]
 	switch {
-	case !ok:
-		d.eras[sk] = era{reset: h.ResetCount, sendTs: h.SendTsNs}
-	case e.reset == h.ResetCount:
-	case wire.Straggler(h, e.reset, e.sendTs):
+	case s == nil:
+		s = &stream{reset: h.ResetCount, sendTs: h.SendTsNs, ended: map[uint8]uint64{}}
+		d.streams[sk] = s
+	case s.reset == h.ResetCount:
+	case wire.Straggler(h, s.reset, s.sendTs), s.replayed(h):
 		return true
 	default:
-		d.eras[sk] = era{reset: h.ResetCount, sendTs: h.SendTsNs}
+		s.ended[s.reset] = max(s.ended[s.reset], s.lastTs)
+		s.reset, s.sendTs, s.lastTs = h.ResetCount, h.SendTsNs, 0
 		for p := range wire.Port(wire.NumPorts) {
 			delete(d.last, lastSeq{sk, p})
 		}
@@ -124,5 +141,6 @@ func (d *dedup) seen(port wire.Port, frame []byte) bool {
 		return true
 	}
 	d.last[k] = mark{h.Seq, h.SendTsNs}
+	s.lastTs = max(s.lastTs, h.SendTsNs)
 	return false
 }
