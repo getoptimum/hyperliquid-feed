@@ -213,3 +213,84 @@ func TestDedupNewSessionAfterRestart(t *testing.T) {
 		}
 	}
 }
+
+// dedupStep is a frame fed to a dedup and whether it must be dropped.
+type dedupStep struct {
+	reset       uint8
+	seq, sendTs uint64
+	drop        bool
+}
+
+func runSteps(t *testing.T, steps []dedupStep) {
+	t.Helper()
+	d := newDedup()
+	for i, s := range steps {
+		if got := d.seen(wire.PortMktdata, heartbeat(t, s.reset, s.seq, s.sendTs)); got != s.drop {
+			t.Fatalf("step %d: session %d seq %d sendTs %d: dropped %v, want %v", i, s.reset, s.seq, s.sendTs, got, s.drop)
+		}
+	}
+}
+
+// After a restart onto a clock that runs behind, the left session's undelivered tail is later by the
+// clock but must not switch back to it: the live session's frames would then be delivered again.
+func TestDedupTailAfterClockBehindRestart(t *testing.T) {
+	runSteps(t, []dedupStep{
+		{2, 0, 5e9, false},
+		{2, 1, 5e9 + 1, false},
+		{3, 0, 3e9, false}, // restart, clock 2 s behind
+		{3, 1, 3e9 + 1, false},
+		{2, 2, 5e9 + 2, true}, // session 2's tail, never delivered
+		{3, 0, 3e9, true},
+		{3, 1, 3e9 + 1, true},
+		{3, 2, 3e9 + 2, false},
+	})
+}
+
+// A new session that reuses a Reset Count already left is delivered at once, even when its clock runs
+// behind the current session's.
+func TestDedupReusedResetClockBehind(t *testing.T) {
+	runSteps(t, []dedupStep{
+		{1, 0, 5e9, false},
+		{1, 1, 5e9 + 1, false},
+		{2, 0, 9e9, false},
+		{2, 1, 9e9 + 1, false},
+		{1, 0, 6e9, false}, // restart reusing 1, clock 3 s behind session 2
+		{1, 1, 6e9 + 1, false},
+		{1, 1, 6e9 + 1, true},
+	})
+}
+
+// A reconnect's replay across a clock-behind restart: what either session delivered, and the left
+// session's undelivered tail, are dropped; the live session goes on.
+func TestDedupReplayAcrossClockBehindRestart(t *testing.T) {
+	var steps []dedupStep
+	for seq := range uint64(5) {
+		steps = append(steps, dedupStep{2, seq, 5e9 + seq, false})
+	}
+	for seq := range uint64(3) {
+		steps = append(steps, dedupStep{3, seq, 3e9 + seq, false}) // restart, clock 2 s behind
+	}
+	for seq := uint64(2); seq <= 6; seq++ { // the replay: session 2 from seq 2, two frames never delivered
+		steps = append(steps, dedupStep{2, seq, 5e9 + seq, true})
+	}
+	for seq := range uint64(3) {
+		steps = append(steps, dedupStep{3, seq, 3e9 + seq, true})
+	}
+	runSteps(t, append(steps, dedupStep{3, 3, 3e9 + 3, false}))
+}
+
+// Frames of a session never delivered from, sent long before the current one began, are taken for a
+// restart onto a clock that runs behind. If the left session then goes on, it is resumed without
+// delivering anything twice, losing at most wire.StragglerWindow.
+func TestDedupResumesLeftSession(t *testing.T) {
+	runSteps(t, []dedupStep{
+		{2, 100, 5e9, false},
+		{2, 101, 5e9 + 1, false},
+		{1, 50, 2e9, false}, // an older session, first seen now
+		{2, 101, 5e9 + 1, true},
+		{2, 102, 5e9 + 2, true},
+		{2, 103, 5e9 + 2 + wire.StragglerWindow, false},
+		{2, 104, 5e9 + 3 + wire.StragglerWindow, false},
+		{1, 51, 2e9 + 1, true},
+	})
+}

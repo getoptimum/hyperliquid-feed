@@ -6,15 +6,16 @@ This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a
 
 ### Feeds
 
-- The HIP-4 feeds (`hl-mbo-hip4`, `hl-tob-hip4`) come with the HIP-3 feeds at no extra cost: a key that carries
-  `hl-mbo-xyz` or `hl-tob-xyz` also carries `hl-mbo-hip4` or `hl-tob-hip4`, with the same connection allowance.
-  Each feed is its own websocket connection and counts against its own limit.
+- The HIP-4 feeds come with the HIP-3 feeds at no extra cost: a key that carries `hl-mbo-xyz` also carries
+  `hl-mbo-hip4`, and one that carries `hl-tob-xyz` also carries `hl-tob-hip4`, with the same connection
+  allowance, regions and period. Each feed is its own websocket connection and counts against its own limit.
 
 ### `client` package
 
-- A reconnect's replay that reaches back across a publisher restart no longer delivers the earlier session's
-  frames, nor the new session's already delivered ones, again. This applies to `Options.Replay` and
-  `SubscribeAll`.
+- When a reconnect's replay reaches back across a publisher restart, frames already delivered from either
+  session are no longer delivered again, and the earlier session's undelivered tail is dropped rather than
+  switching back to it. A session never delivered from is still taken as new. This applies to `Options.Replay`
+  and `SubscribeAll`.
 
 ## 0.3.0 (2026-12-15)
 

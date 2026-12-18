@@ -80,29 +80,22 @@ type streamKey struct {
 
 type lastSeq struct {
 	stream streamKey
+	reset  uint8
 	port   wire.Port
 }
 
-// dedup keeps a high-water mark per stream and port, which keeps the merged frames in Sequence
-// Number order as each feed's own reorderer does.
+// dedup keeps a high-water mark per stream, session and port, which keeps the merged frames in
+// Sequence Number order as each feed's own reorderer does. Marks outlive their session, so a replay
+// reaching back across a restart finds what it already delivered from either side.
 type dedup struct {
 	streams map[streamKey]*stream
 	last    map[lastSeq]mark
 }
 
-// stream is a stream's current session and, per Reset Count it replaced, the last Send Timestamp delivered.
 type stream struct {
 	reset  uint8
-	sendTs uint64 // Send Timestamp of the first frame seen from the current session
-	lastTs uint64 // latest Send Timestamp delivered from the current session
-	ended  map[uint8]uint64
-}
-
-// replayed reports whether h belongs to a session this stream already left: a replay reaching back
-// across a restart, delivered or superseded. A new session reusing that Reset Count is sent later.
-func (s *stream) replayed(h wire.FrameHeader) bool {
-	ts, ok := s.ended[h.ResetCount]
-	return ok && (h.SendTsNs <= ts || h.SendTsNs < s.sendTs)
+	sendTs uint64           // Send Timestamp of the first frame seen from the current session
+	lastTs map[uint8]uint64 // per Reset Count delivered from, its latest Send Timestamp
 }
 
 type mark struct {
@@ -120,27 +113,42 @@ func (d *dedup) seen(port wire.Port, frame []byte) bool {
 		return false
 	}
 	sk := streamKey{binary.LittleEndian.Uint16(frame), h.ChannelID}
+	k := lastSeq{sk, h.ResetCount, port}
 	s := d.streams[sk]
 	switch {
 	case s == nil:
-		s = &stream{reset: h.ResetCount, sendTs: h.SendTsNs, ended: map[uint8]uint64{}}
+		s = &stream{lastTs: map[uint8]uint64{}}
 		d.streams[sk] = s
+		s.reset, s.sendTs = h.ResetCount, h.SendTsNs
 	case s.reset == h.ResetCount:
-	case wire.Straggler(h, s.reset, s.sendTs), s.replayed(h):
+	case wire.Straggler(h, s.reset, s.sendTs):
 		return true
 	default:
-		s.ended[s.reset] = max(s.ended[s.reset], s.lastTs)
-		s.reset, s.sendTs, s.lastTs = h.ResetCount, h.SendTsNs, 0
-		for p := range wire.Port(wire.NumPorts) {
-			delete(d.last, lastSeq{sk, p})
+		if ts, left := s.lastTs[h.ResetCount]; left {
+			// Returning to a session already left takes evidence it is live: clocks of two sessions may
+			// disagree, so only the left session's own marks and timestamps are compared.
+			m, ok := d.last[k]
+			switch {
+			case ok && h.Seq <= m.seq && h.SendTsNs <= m.sendTs:
+				return true
+			case (!ok || h.Seq <= m.seq) && h.SendTsNs > ts:
+				// Renumbered and sent later: a new session reusing the Reset Count.
+				for p := range wire.Port(wire.NumPorts) {
+					delete(d.last, lastSeq{sk, h.ResetCount, p})
+				}
+			case h.SendTsNs > ts+wire.StragglerWindow:
+				// The left session kept sending, so leaving it was wrong; its marks still hold.
+			default:
+				return true // the left session's undelivered tail
+			}
 		}
+		s.reset, s.sendTs = h.ResetCount, h.SendTsNs
 	}
 	// Far behind is a renumbered stream only if it was sent later; a replay's overlap was sent earlier.
-	k := lastSeq{sk, port}
 	if last, ok := d.last[k]; ok && h.Seq <= last.seq && (last.seq-h.Seq <= lateWindow || h.SendTsNs <= last.sendTs) {
 		return true
 	}
 	d.last[k] = mark{h.Seq, h.SendTsNs}
-	s.lastTs = max(s.lastTs, h.SendTsNs)
+	s.lastTs[h.ResetCount] = max(s.lastTs[h.ResetCount], h.SendTsNs)
 	return false
 }
