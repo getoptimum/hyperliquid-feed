@@ -17,7 +17,7 @@ There are six feeds, an MBO and a TOB feed for each channel (section 5):
 | Market by order (MBO) | `/hl-mbo-hip4` | 3 | `0x4444` | mktdata, refdata, snapshot | the same, per HIP-4 outcome side |
 | Top of book (TOB) | `/hl-tob-hip4` | 3 | `0x445A` | mktdata, refdata | the merged best bid and offer per outcome side, trades |
 
-The HIP-4 feeds come with the HIP-3 feeds: a key that carries `/hl-mbo-xyz` also carries `/hl-mbo-hip4`, and
+The HIP-4 feeds come with the trade.xyz (HIP-3) feeds: a key that carries `/hl-mbo-xyz` also carries `/hl-mbo-hip4`, and
 one that carries `/hl-tob-xyz` also carries `/hl-tob-hip4`, on the same terms. Each is its own connection with
 its own limit.
 

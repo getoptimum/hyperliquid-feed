@@ -118,10 +118,10 @@ func TestDedupKeys(t *testing.T) {
 	}
 }
 
-// heartbeat is a channel 1 mktdata frame of the given session, Sequence Number and Send Timestamp.
-func heartbeat(t *testing.T, reset uint8, seq, sendTs uint64) []byte {
+// heartbeat is a channel 1 frame of the given port, session, Sequence Number and Send Timestamp.
+func heartbeat(t *testing.T, port wire.Port, reset uint8, seq, sendTs uint64) []byte {
 	t.Helper()
-	f := wiretest.NewFrameWriter(1, wire.PortMktdata).Frame(wire.Heartbeat{})
+	f := wiretest.NewFrameWriter(1, port).Frame(wire.Heartbeat{})
 	h, _, err := wire.ParseFrame(f)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func heartbeat(t *testing.T, reset uint8, seq, sendTs uint64) []byte {
 // A reconnect's replay can start more than lateWindow behind what was delivered; those frames were sent
 // earlier, so they stay dropped. A frame as far behind but sent later is a renumbered stream.
 func TestDedupReplayBeyondLateWindow(t *testing.T) {
-	frame := func(seq, sendTs uint64) []byte { return heartbeat(t, 0, seq, sendTs) }
+	frame := func(seq, sendTs uint64) []byte { return heartbeat(t, wire.PortMktdata, 0, seq, sendTs) }
 	const hwm = 3 * lateWindow
 	d := newDedup()
 	if d.seen(wire.PortMktdata, frame(hwm, 1_000)) {
@@ -160,8 +160,8 @@ func TestDedupReplayBeyondLateWindow(t *testing.T) {
 // the old session's frames, and the new one's already delivered, must not be delivered again.
 func TestDedupReplayAcrossRestart(t *testing.T) {
 	const ms = uint64(1e6)
-	r1 := func(seq uint64) []byte { return heartbeat(t, 1, seq, 1e9+seq*ms) }
-	r2 := func(seq uint64) []byte { return heartbeat(t, 2, seq, 5e9+seq*ms) }
+	r1 := func(seq uint64) []byte { return heartbeat(t, wire.PortMktdata, 1, seq, 1e9+seq*ms) }
+	r2 := func(seq uint64) []byte { return heartbeat(t, wire.PortMktdata, 2, seq, 5e9+seq*ms) }
 	d := newDedup()
 	for seq := range uint64(10) {
 		if d.seen(wire.PortMktdata, r1(seq)) {
@@ -208,14 +208,17 @@ func TestDedupNewSessionAfterRestart(t *testing.T) {
 		{1, 1, 9e9 + 1},
 	}
 	for _, s := range steps {
-		if d.seen(wire.PortMktdata, heartbeat(t, s.reset, s.seq, s.sendTs)) {
+		if d.seen(wire.PortMktdata, heartbeat(t, wire.PortMktdata, s.reset, s.seq, s.sendTs)) {
 			t.Fatalf("session %d seq %d dropped", s.reset, s.seq)
 		}
 	}
 }
 
+const md, rd = wire.PortMktdata, wire.PortRefdata
+
 // dedupStep is a frame fed to a dedup and whether it must be dropped.
 type dedupStep struct {
+	port        wire.Port
 	reset       uint8
 	seq, sendTs uint64
 	drop        bool
@@ -225,8 +228,8 @@ func runSteps(t *testing.T, steps []dedupStep) {
 	t.Helper()
 	d := newDedup()
 	for i, s := range steps {
-		if got := d.seen(wire.PortMktdata, heartbeat(t, s.reset, s.seq, s.sendTs)); got != s.drop {
-			t.Fatalf("step %d: session %d seq %d sendTs %d: dropped %v, want %v", i, s.reset, s.seq, s.sendTs, got, s.drop)
+		if got := d.seen(s.port, heartbeat(t, s.port, s.reset, s.seq, s.sendTs)); got != s.drop {
+			t.Fatalf("step %d: %s session %d seq %d sendTs %d: dropped %v, want %v", i, s.port, s.reset, s.seq, s.sendTs, got, s.drop)
 		}
 	}
 }
@@ -235,14 +238,14 @@ func runSteps(t *testing.T, steps []dedupStep) {
 // clock but must not switch back to it: the live session's frames would then be delivered again.
 func TestDedupTailAfterClockBehindRestart(t *testing.T) {
 	runSteps(t, []dedupStep{
-		{2, 0, 5e9, false},
-		{2, 1, 5e9 + 1, false},
-		{3, 0, 3e9, false}, // restart, clock 2 s behind
-		{3, 1, 3e9 + 1, false},
-		{2, 2, 5e9 + 2, true}, // session 2's tail, never delivered
-		{3, 0, 3e9, true},
-		{3, 1, 3e9 + 1, true},
-		{3, 2, 3e9 + 2, false},
+		{md, 2, 0, 5e9, false},
+		{md, 2, 1, 5e9 + 1, false},
+		{md, 3, 0, 3e9, false}, // restart, clock 2 s behind
+		{md, 3, 1, 3e9 + 1, false},
+		{md, 2, 2, 5e9 + 2, true}, // session 2's tail, never delivered
+		{md, 3, 0, 3e9, true},
+		{md, 3, 1, 3e9 + 1, true},
+		{md, 3, 2, 3e9 + 2, false},
 	})
 }
 
@@ -250,13 +253,13 @@ func TestDedupTailAfterClockBehindRestart(t *testing.T) {
 // behind the current session's.
 func TestDedupReusedResetClockBehind(t *testing.T) {
 	runSteps(t, []dedupStep{
-		{1, 0, 5e9, false},
-		{1, 1, 5e9 + 1, false},
-		{2, 0, 9e9, false},
-		{2, 1, 9e9 + 1, false},
-		{1, 0, 6e9, false}, // restart reusing 1, clock 3 s behind session 2
-		{1, 1, 6e9 + 1, false},
-		{1, 1, 6e9 + 1, true},
+		{md, 1, 0, 5e9, false},
+		{md, 1, 1, 5e9 + 1, false},
+		{md, 2, 0, 9e9, false},
+		{md, 2, 1, 9e9 + 1, false},
+		{md, 1, 0, 6e9, false}, // restart reusing 1, clock 3 s behind session 2
+		{md, 1, 1, 6e9 + 1, false},
+		{md, 1, 1, 6e9 + 1, true},
 	})
 }
 
@@ -265,18 +268,18 @@ func TestDedupReusedResetClockBehind(t *testing.T) {
 func TestDedupReplayAcrossClockBehindRestart(t *testing.T) {
 	var steps []dedupStep
 	for seq := range uint64(5) {
-		steps = append(steps, dedupStep{2, seq, 5e9 + seq, false})
+		steps = append(steps, dedupStep{md, 2, seq, 5e9 + seq, false})
 	}
 	for seq := range uint64(3) {
-		steps = append(steps, dedupStep{3, seq, 3e9 + seq, false}) // restart, clock 2 s behind
+		steps = append(steps, dedupStep{md, 3, seq, 3e9 + seq, false}) // restart, clock 2 s behind
 	}
 	for seq := uint64(2); seq <= 6; seq++ { // the replay: session 2 from seq 2, two frames never delivered
-		steps = append(steps, dedupStep{2, seq, 5e9 + seq, true})
+		steps = append(steps, dedupStep{md, 2, seq, 5e9 + seq, true})
 	}
 	for seq := range uint64(3) {
-		steps = append(steps, dedupStep{3, seq, 3e9 + seq, true})
+		steps = append(steps, dedupStep{md, 3, seq, 3e9 + seq, true})
 	}
-	runSteps(t, append(steps, dedupStep{3, 3, 3e9 + 3, false}))
+	runSteps(t, append(steps, dedupStep{md, 3, 3, 3e9 + 3, false}))
 }
 
 // Frames of a session never delivered from, sent long before the current one began, are taken for a
@@ -284,13 +287,39 @@ func TestDedupReplayAcrossClockBehindRestart(t *testing.T) {
 // delivering anything twice, losing at most wire.StragglerWindow.
 func TestDedupResumesLeftSession(t *testing.T) {
 	runSteps(t, []dedupStep{
-		{2, 100, 5e9, false},
-		{2, 101, 5e9 + 1, false},
-		{1, 50, 2e9, false}, // an older session, first seen now
-		{2, 101, 5e9 + 1, true},
-		{2, 102, 5e9 + 2, true},
-		{2, 103, 5e9 + 2 + wire.StragglerWindow, false},
-		{2, 104, 5e9 + 3 + wire.StragglerWindow, false},
-		{1, 51, 2e9 + 1, true},
+		{md, 2, 100, 5e9, false},
+		{md, 2, 101, 5e9 + 1, false},
+		{md, 1, 50, 2e9, false}, // an older session, first seen now
+		{md, 2, 101, 5e9 + 1, true},
+		{md, 2, 102, 5e9 + 2, true},
+		{md, 2, 103, 5e9 + 2 + wire.StragglerWindow, false},
+		{md, 2, 104, 5e9 + 3 + wire.StragglerWindow, false},
+		{md, 1, 51, 2e9 + 1, true},
+	})
+}
+
+// A left session's tail on a port it never delivered on, sent after its last frame on another port, is
+// still its tail; ports' marks and timestamps are not compared with each other.
+func TestDedupTailOnAnotherPort(t *testing.T) {
+	runSteps(t, []dedupStep{
+		{md, 2, 0, 5e9, false},
+		{md, 2, 1, 5e9 + 1, false},
+		{md, 3, 0, 3e9, false}, // restart, clock 2 s behind
+		{rd, 2, 0, 5e9 + 2, true},
+		{md, 3, 0, 3e9, true},
+		{md, 3, 1, 3e9 + 1, false},
+		{rd, 3, 0, 3e9 + 2, false},
+	})
+}
+
+// A new session reusing a left Reset Count is recognized on any port that session delivered on.
+func TestDedupReusedResetOnAnotherPort(t *testing.T) {
+	runSteps(t, []dedupStep{
+		{md, 1, 5, 1e9, false},
+		{rd, 1, 2, 1e9 + 1, false},
+		{md, 2, 0, 5e9, false},
+		{rd, 1, 0, 9e9, false}, // restart reusing 1
+		{md, 1, 0, 9e9 + 1, false},
+		{md, 2, 1, 5e9 + 1, true},
 	})
 }

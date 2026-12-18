@@ -6,9 +6,10 @@ This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a
 
 ### Feeds
 
-- The HIP-4 feeds come with the HIP-3 feeds at no extra cost: a key that carries `hl-mbo-xyz` also carries
-  `hl-mbo-hip4`, and one that carries `hl-tob-xyz` also carries `hl-tob-hip4`, with the same connection
-  allowance, regions and period. Each feed is its own websocket connection and counts against its own limit.
+- The HIP-4 feeds, in early access in 0.3.0, now come with the trade.xyz (HIP-3) feeds at no extra cost. A key
+  that carries `hl-mbo-xyz` also carries `hl-mbo-hip4`, and one that carries `hl-tob-xyz` also carries
+  `hl-tob-hip4`, with the same connection allowance, regions and period. Each feed is its own websocket
+  connection and counts against its own limit.
 
 ### `client` package
 
@@ -24,6 +25,7 @@ This project follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a
 - New feeds `hl-mbo-hip4` and `hl-tob-hip4` carry HIP-4 outcome markets (channel 3, coins `#N`), at
   `wss://turbo-<metro>.getoptimum.io/hl-mbo-hip4` and `/hl-tob-hip4`. MBO keeps each outcome side's own book; TOB
   quotes the merged book. See docs/wire-format.md section 5.
+  The HIP-4 feeds are in early access and not generally available; ask your Optimum contact for access.
 
 ### `client` package
 
