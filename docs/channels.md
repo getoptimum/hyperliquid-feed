@@ -3,7 +3,7 @@
 `hlfeed -mode channels` prints the feeds as typed JSON messages, one per line: `l4BookSnapshot`,
 `l4BookUpdates`, `trades`, `l2Book` and `bbo`, the channel shape common to websocket market data APIs. It works
 with every feed, and suits the HIP-4 feeds (`mbo-hip4`, `tob-hip4`) above all, whose coins are Hyperliquid's
-`#N` names. The HIP-4 feeds are in early access; ask your Optimum contact for access.
+`#N` names. A key that carries `hl-mbo-xyz` or `hl-tob-xyz` also carries `hl-mbo-hip4` or `hl-tob-hip4`.
 
 ```bash
 hlfeed -feed mbo-hip4,tob-hip4 -metro cmh -key-file ~/.config/hlfeed.key -mode channels
