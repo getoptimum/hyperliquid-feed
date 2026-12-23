@@ -71,7 +71,7 @@ func TestBenchSymbolOverridesItsKindOnly(t *testing.T) {
 	}
 }
 
-// A bad metro must fail before any race runs, even when an earlier feed (rh) ignores it.
+// A bad metro must fail before any race runs, including for rh alone.
 func TestRunBenchValidatesMetroFirst(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "k")
 	if err := os.WriteFile(keyFile, []byte("k\n"), 0o600); err != nil {
@@ -79,9 +79,27 @@ func TestRunBenchValidatesMetroFirst(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := runBench(ctx, []string{"-metro", "xyz", "-key-file", keyFile, "-feed", "rh,tob"}, io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "metro") {
-		t.Fatalf("runBench = %v, want an unknown metro error", err)
+	for _, feeds := range []string{"rh", "rh,tob"} {
+		err := runBench(ctx, []string{"-metro", "xyz", "-key-file", keyFile, "-feed", feeds}, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "metro") {
+			t.Fatalf("runBench(-feed %s) = %v, want an unknown metro error", feeds, err)
+		}
+	}
+}
+
+func TestBenchOptimumURLRobinhood(t *testing.T) {
+	for _, metro := range []string{"nrt", "iad", "cmh", "lhr"} {
+		got, err := benchOptimumURL(metro, feedRH)
+		if err != nil {
+			t.Fatalf("benchOptimumURL(%q, rh) error: %v", metro, err)
+		}
+		want := "wss://turbo-" + metro + ".getoptimum.io/rh"
+		if got != want {
+			t.Errorf("benchOptimumURL(%q, rh) = %q, want %q", metro, got, want)
+		}
+	}
+	if _, err := benchOptimumURL("xyz", feedRH); err == nil {
+		t.Fatal("benchOptimumURL(xyz, rh) = nil, want error")
 	}
 }
 
